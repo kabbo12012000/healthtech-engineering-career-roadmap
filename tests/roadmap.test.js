@@ -10,6 +10,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 function loadCurriculum(context = vm.createContext({})) {
   vm.runInContext(read('data.js'), context);
   vm.runInContext(read('audit-data.js'), context);
+  vm.runInContext(read('intelligence-data.js'), context);
   return { context, curriculum: vm.runInContext('curriculum', context) };
 }
 
@@ -40,6 +41,7 @@ function loadApplication(storedProgress = null) {
       removeItem: key => values.delete(key)
     },
     console: { error() {} },
+    URL,
     location: { hash: '', reload() {} },
     setTimeout() { return 0; },
     clearTimeout() {}
@@ -133,6 +135,7 @@ test('technology status changes are validated and tracked', () => {
   appContext.window = appContext;
   vm.runInContext(read('data.js'), appContext);
   vm.runInContext(read('audit-data.js'), appContext);
+  vm.runInContext(read('intelligence-data.js'), appContext);
   vm.runInContext(read('app.js'), appContext);
   const id = curriculum.technologies[0].id;
 
@@ -163,12 +166,32 @@ test('local storage saves progress and leaves unreadable data untouched', () => 
   assert.equal(blocked.values.get('healthtech-roadmap-v1'), corrupted);
 });
 
+test('local recovery preserves valid week-tagged history when one new record is malformed', () => {
+  const { context } = loadApplication(JSON.stringify({
+    activity: [
+      { at: '2026-01-02T03:04:05.000Z', week: 1, type: 'task-completed', ref: 'w1-o0', label: 'Objective', detail: 'Marked complete.' },
+      { at: '2026-01-02T03:04:05.000Z', week: 1, type: 'project-progress', ref: 'P1:core', label: 'Project', detail: 'Updated a project evidence item.' },
+      { at: 'invalid', week: 1, type: 'task-completed', ref: 'bad', label: 'Bad', detail: 'Malformed.' }
+    ],
+    reviews: {
+      '1': { learned: 'Typed Python', difficult: '', built: '', improve: '' },
+      '11': { learned: 'Invalid week', difficult: '', built: '', improve: '' }
+    }
+  }));
+  assert.equal(vm.runInContext('S.activity.length', context), 2);
+  assert.equal(vm.runInContext('S.activity[0].label', context), 'Objective');
+  assert.equal(vm.runInContext('S.activity[1].type', context), 'evidence');
+  assert.equal(vm.runInContext('S.reviews["1"].learned', context), 'Typed Python');
+  assert.equal(vm.runInContext('S.reviews["11"]', context), undefined);
+  assert.equal(vm.runInContext('storageDataWasSanitized', context), true);
+});
+
 test('backup export is versioned and imports validate before returning progress', () => {
   const { context, curriculum } = loadApplication();
   const id = curriculum.technologies[0].id;
   vm.runInContext(`S.tech[${JSON.stringify(id)}] = 'Completed'`, context);
   const backup = plain(vm.runInContext('createProgressBackup()', context));
-  assert.equal(backup.schemaVersion, 3);
+  assert.equal(backup.schemaVersion, 4);
   assert.equal(backup.format, 'healthtech-roadmap-progress');
   assert.equal(backup.progress.tech[id], 'Completed');
 
@@ -193,7 +216,97 @@ test('backup export is versioned and imports validate before returning progress'
   assert.equal(migrated.tech[id], 'Needs Revision');
   assert.equal(migrated.notes[`tech:${id}`], 'Review this topic');
   assert.deepEqual(migrated.roleWeights, { required: 70, advantageous: 20, projects: 10 });
+  assert.deepEqual(migrated.activity, []);
+  assert.deepEqual(migrated.reviews, {});
 
   const invalid = { ...backup, progress: { ...backup.progress, tech: { [id]: '<img>' } } };
   assert.throws(() => vm.runInContext(`validateProgressBackup(${JSON.stringify(invalid)})`, context), /technology section contains invalid data/);
+});
+
+test('weekly activity is curriculum-week tagged, bounded, and deduplicated', () => {
+  const { context } = loadApplication();
+  vm.runInContext(`recordWeeklyActivity('task-completed','w1-o0','Objective','Marked complete.')`, context);
+  vm.runInContext(`recordWeeklyActivity('task-completed','w1-o0','Objective','Marked complete.')`, context);
+  assert.equal(vm.runInContext('S.activity.length', context), 1);
+  assert.equal(vm.runInContext('S.activity[0].week', context), 1);
+  assert.equal(vm.runInContext('S.activity[0].type', context), 'task-completed');
+  vm.runInContext('for(let i=0;i<305;i++)recordWeeklyActivity("revisited","item-"+i,"Item","Opened to revisit.")', context);
+  assert.equal(vm.runInContext('S.activity.length', context), 300);
+});
+
+test('skill dependency graph rejects missing references and circular paths', () => {
+  const { context } = loadApplication();
+  const valid = vm.runInContext('dependencyGraphReport()', context);
+  assert.equal(valid.valid, true);
+  const missing = vm.runInContext(`dependencyGraphReport(curriculum.technologies,[{prerequisite:'T0',skill:'missing',required:true}])`, context);
+  assert.equal(missing.valid, false);
+  assert.match(missing.errors.join(' '), /Unknown skill reference/);
+  const circular = vm.runInContext(`dependencyGraphReport(curriculum.technologies,[{prerequisite:'T0',skill:'T1',required:true},{prerequisite:'T1',skill:'T0',required:false}])`, context);
+  assert.equal(circular.valid, false);
+  assert.match(circular.errors.join(' '), /Circular skill dependency/);
+});
+
+test('required skill prerequisites block readiness while recommended edges do not', () => {
+  const { context } = loadApplication();
+  vm.runInContext(`S.tech.T0='Learning'`, context);
+  const blocked = vm.runInContext(`skillDependencyReadiness('T1')`, context);
+  assert.equal(blocked.ready, false);
+  assert.equal(blocked.blocked.length, 1);
+  const ready = vm.runInContext(`skillDependencyReadiness('T22',[{prerequisite:'T18',skill:'T22',required:false}])`, context);
+  assert.equal(ready.ready, true);
+  assert.equal(ready.recommended.length, 1);
+});
+
+test('project evidence validates safe URLs and calculates transparent category counts', () => {
+  const { context } = loadApplication();
+  const normalized = vm.runInContext(`normalizeProjectEvidence({status:'Evidence Added',summary:'Working prototype',links:{github:'https://github.com/example/project'},criteria:{core:true,'unit-tests':true,repository:true}})`, context);
+  assert.equal(normalized.links.github, 'https://github.com/example/project');
+  const counts = plain(vm.runInContext(`calculateEvidenceReadiness(${JSON.stringify(normalized)})`, context));
+  assert.deepEqual(counts.find(item => item.key === 'development'), {
+    key: 'development', label: 'Development', evidenced: 1, total: 3, optionalEvidence: 0
+  });
+  assert.throws(() => vm.runInContext(`normalizeProjectEvidence({links:{github:'javascript:alert(1)'}})`, context), /invalid URL/);
+  assert.throws(() => vm.runInContext(`normalizeProjectEvidence({status:'Verified'})`, context), /must be recorded/);
+});
+
+test('project verification requires confirmation and completion requires all required evidence', () => {
+  const { context } = loadApplication();
+  vm.runInContext(`S.projectEvidence.P1=normalizeProjectEvidence({criteria:{core:true}})`, context);
+  assert.throws(() => vm.runInContext(`updateProjectEvidenceStatus('P1','Verified')`, context), /Explicit confirmation/);
+  vm.runInContext(`updateProjectEvidenceStatus('P1','Verified',true)`, context);
+  assert.throws(() => vm.runInContext(`updateProjectEvidenceStatus('P1','Completed')`, context), /All required/);
+  vm.runInContext(`S.projectEvidence.P1=normalizeProjectEvidence({status:'Verified',criteria:{core:true,organization:true,errors:true,'unit-tests':true,'edge-cases':true,'test-results':true,readme:true,installation:true,architecture:true,repository:true,summary:true,'git-history':true,security:true,'definition-of-done':true}})`, context);
+  vm.runInContext(`updateProjectEvidenceStatus('P1','Completed')`, context);
+  assert.equal(vm.runInContext(`S.projectEvidence.P1.status`, context), 'Completed');
+});
+
+test('removing required evidence from a completed project requires confirmation and downgrades safely', () => {
+  const { context } = loadApplication();
+  const requiredId = vm.runInContext(`Object.values(projectEvidenceCriteria).flatMap(group=>group.items.filter(item=>item.required))[0].id`, context);
+  const criteria = plain(vm.runInContext(`Object.fromEntries(evidenceCriterionIds().map(id=>[id,true]))`, context));
+  vm.runInContext(`S.projectEvidence.P1=normalizeProjectEvidence({status:'Completed',summary:'Reviewed implementation',criteria:${JSON.stringify(criteria)}})`, context);
+
+  assert.throws(() => vm.runInContext(`updateProjectEvidenceCriterion('P1',${JSON.stringify(requiredId)},false)`, context), /Confirmation is required/);
+  assert.equal(vm.runInContext(`S.projectEvidence.P1.criteria[${JSON.stringify(requiredId)}]`, context), true);
+  const update = plain(vm.runInContext(`updateProjectEvidenceCriterion('P1',${JSON.stringify(requiredId)},false,true)`, context));
+  assert.equal(update.statusChanged, true);
+  assert.equal(update.previousStatus, 'Completed');
+  assert.equal(update.record.status, 'Verified');
+  assert.equal(update.record.criteria[requiredId], false);
+});
+
+test('version-four backups round-trip reflections, activity, competency, and project evidence', () => {
+  const { context } = loadApplication();
+  vm.runInContext(`S.reviews['1']={learned:'Typed Python',difficult:'Fixtures',built:'CLI',improve:'Test edge cases',updatedAt:'2026-01-02T03:04:05.000Z'}`, context);
+  vm.runInContext(`S.competency.T0='Independently Proficient'`, context);
+  vm.runInContext(`S.projectEvidence.P1=normalizeProjectEvidence({status:'Evidence Added',summary:'CLI prototype',links:{github:'https://github.com/example/cli'},criteria:{core:true}})`, context);
+  vm.runInContext(`recordWeeklyActivity('task-completed','w1-o0','Objective','Marked complete.')`, context);
+  const backup = plain(vm.runInContext('createProgressBackup()', context));
+  const imported = plain(vm.runInContext(`validateProgressBackup(${JSON.stringify(backup)})`, context));
+  assert.equal(imported.reviews['1'].learned, 'Typed Python');
+  assert.equal(imported.activity.length, 1);
+  assert.equal(imported.competency.T0, 'Independently Proficient');
+  assert.equal(imported.projectEvidence.P1.status, 'Evidence Added');
+  const invalid = { ...backup, progress: { ...backup.progress, projectEvidence: { P1: { status: 'Verified' } } } };
+  assert.throws(() => vm.runInContext(`validateProgressBackup(${JSON.stringify(invalid)})`, context), /must be recorded/);
 });

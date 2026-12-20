@@ -2,7 +2,10 @@ const DESIGN_VIEWS = {
   overview: 'Dashboard',
   weeks: 'Weekly roadmap',
   skills: 'Technology tracker',
+  'weekly-review': 'Weekly review',
+  dependencies: 'Skill dependencies',
   projects: 'Project roadmap',
+  evidence: 'Project evidence',
   resources: 'Learning resources',
   readiness: 'Job readiness',
   portfolio: 'Portfolio review',
@@ -85,6 +88,10 @@ let designSkillGroups = new Map();
 let designSearchItems = [];
 let designSearchActiveIndex = -1;
 const designNoteTimers = new Map();
+const reviewSaveTimers = new Map();
+let selectedDependencySkill = 'T0';
+let selectedReviewWeek = null;
+let dependencySearchQuery = '';
 const designProjectKeys = project => [
   ...project.phases.map((_, index) => `${project.id}-phase-${index}`),
   ...project.testing.map((_, index) => `${project.id}-test-${index}`),
@@ -97,6 +104,23 @@ const designWeekKeys = week => [
   ...week.deliverables.map((_, index) => `w${week.n}-d${index}`),
   `w${week.n}-challenge`
 ];
+const designWeeklyTasks = week => [
+  ...week.objectives.map((label, index) => ({ id: `w${week.n}-o${index}`, label, group: 'checks' })),
+  ...week.exercises.map((label, index) => ({ id: `w${week.n}-e${index}`, label, group: 'checks' })),
+  ...week.deliverables.map((label, index) => ({ id: `w${week.n}-d${index}`, label, group: 'checks' })),
+  { id: `w${week.n}-challenge`, label: 'Mini challenge attempted and result recorded', group: 'checks' },
+  ...week.interview.map((label, index) => ({ id: `w${week.n}-i${index}`, label, group: 'interview' }))
+];
+const designCurrentEvidenceStatus = projectId => S.projectEvidence[projectId] || normalizeProjectEvidence({});
+const designProjectEvidenceProjects = technology => {
+  const explicitIds = technology.project.match(/P\d+/g) || [];
+  return curriculum.projects.filter(project => explicitIds.includes(project.id) || project.tech.includes(technology.name));
+};
+const designDependencyVisualStatus = technology => {
+  if (S.competency[technology.id]) return S.competency[technology.id];
+  const current = S.tech[technology.id] || 'Not Started';
+  return current === 'Completed' ? 'Completed learning plan' : current;
+};
 const designNoteField = (key, label) => {
   const value = typeof S.notes[key] === 'string' ? S.notes[key] : '';
   return `<label class="learning-note"><span>${esc(label)}</span><textarea data-note="${esc(key)}" maxlength="2000" rows="2" placeholder="Add a private note (saved in this browser)">${esc(value)}</textarea><small data-note-status="${esc(key)}" aria-live="polite">${value ? 'Saved locally' : ''}</small></label>`;
@@ -625,6 +649,192 @@ window.filter = function filter() {
   $('#skillResults').textContent = `${visibleRows.length} of ${curriculum.technologies.length} technologies`;
 };
 
+window.weeklyReview = function weeklyReview() {
+  const metrics = designMetrics();
+  const weekNumber = Number(selectedReviewWeek) || metrics.currentWeek.n;
+  const week = curriculum.weeks.find(item => item.n === weekNumber) || metrics.currentWeek;
+  selectedReviewWeek = week.n;
+  const tasks = designWeeklyTasks(week);
+  const completedTasks = tasks.filter(task => completedCheck(task.group, task.id));
+  const outstandingTasks = tasks.filter(task => !completedCheck(task.group, task.id));
+  const percentage = tasks.length ? Math.round(completedTasks.length / tasks.length * 100) : 0;
+  const activity = S.activity.filter(event => event.week === week.n);
+  const count = type => activity.filter(event => event.type === type).length;
+  const practicedTechnologies = [...new Set(activity.filter(event =>
+    event.type === 'technology-status' && ['Practiced', 'Completed'].includes(event.status)
+  ).map(event => event.label))];
+  const projectStates = metrics.projectStates.filter(state => linkedProjectWeeks(state.project).includes(week.n));
+  const reflections = S.reviews[week.n] || { learned: '', difficult: '', built: '', improve: '' };
+  const activityRows = events => events.length
+    ? `<ul class="review-activity-list">${events.map(event => `<li><b>${esc(event.label)}</b><span>${esc(event.detail)}</span><small>${new Date(event.at).toLocaleString()}</small></li>`).join('')}</ul>`
+    : '<p class="empty-state">No matching activity has been recorded for this learning week.</p>';
+  const priorities = [];
+  const nextWeek = curriculum.weeks.find(item => item.n === Math.min(week.n + 1, curriculum.weeks.length)) || week;
+  const blockingWeek = curriculum.weeks.find(item => item.n < week.n && !S.checks[`week-done-${item.n}`]);
+  const selectedGatePassed = Boolean(S.checks[`week-done-${week.n}`]);
+  if (blockingWeek) {
+    priorities.push({ label: `Complete the earliest unfinished prerequisite gate for Week ${blockingWeek.n}.`, week: blockingWeek.n, phase: 'complete' });
+  } else if (!selectedGatePassed) {
+    const recoveryTask = outstandingTasks.find(task => task.id.includes('-o') || task.id.includes('-e'));
+    if (recoveryTask) priorities.push({ label: `Finish outstanding work from Week ${week.n}: ${recoveryTask.label}`, week: week.n, phase: recoveryTask.id.includes('-e') ? 'practice' : 'learn' });
+    else if (outstandingTasks.length) priorities.push({ label: `Complete the next outstanding Week ${week.n} item: ${outstandingTasks[0].label}`, week: week.n, phase: outstandingTasks[0].id.includes('-i') ? 'review' : 'complete' });
+    else priorities.push({ label: `Record a passing Week ${week.n} self-assessment after its deliverable.`, week: week.n, phase: 'complete' });
+  } else {
+    for (const technology of curriculum.technologies.filter(item => item.week === nextWeek.n)) {
+      if (S.tech[technology.id] === 'Needs Revision') {
+        priorities.push({ label: `Revisit ${technology.name}, marked Needs Revision.`, technology: technology.id });
+        break;
+      }
+      if (!['Practiced', 'Completed'].includes(S.tech[technology.id])) {
+        priorities.push({ label: `Practice ${technology.name}; its status is ${S.tech[technology.id] || 'Not Started'}.`, technology: technology.id });
+        break;
+      }
+    }
+    const nextProject = projectStates.find(state => !state.done && linkedProjectWeeks(state.project).includes(nextWeek.n));
+    const projectMilestone = nextProject && designNextProjectMilestone(nextProject);
+    if (projectMilestone) priorities.push({ label: `Continue ${nextProject.project.id}: ${projectMilestone.text}`, project: nextProject.project.id });
+    if (Number(S.scores[nextWeek.n] || 0) < nextWeek.assessment.passScore) {
+      priorities.push({ label: `Complete the Week ${nextWeek.n} self-assessment after its deliverable.`, week: nextWeek.n, phase: 'complete' });
+    }
+  }
+  const renderPriority = item => `<li>${esc(item.label)} ${
+    item.technology ? `<button type="button" class="text-btn" data-open-technology="${esc(item.technology)}">Open skill</button>` :
+      item.project ? `<button type="button" class="text-btn" data-open-project="${esc(item.project)}">Open project</button>` :
+        `<button type="button" class="text-btn" data-open-week="${item.week}" data-open-phase="${item.phase}">Open Week ${item.week}</button>`
+  }</li>`;
+  const reviewActivity = activity.filter(event => ['task-completed', 'project-milestone-completed', 'evidence', 'assessment', 'week-completed'].includes(event.type));
+  const review = activity.filter(event => ['task-reopened', 'project-milestone-reopened', 'revisited'].includes(event.type));
+  const deferred = activity.filter(event => event.type === 'deferred');
+  const skipped = activity.filter(event => event.type === 'skipped');
+  const otherHistory = S.history.filter(event => !S.activity.some(item => item.at === event.at && item.label === event.label));
+  $('#view-weekly-review').innerHTML = `
+    ${designHeader('WEEKLY LEARNING REVIEW', 'Review your learning week', 'Separate recorded actions from the current progress snapshot and your personal reflection. Older activity without a curriculum-week tag is not assigned to a week.', 'LOCAL REVIEW')}
+    <div class="panel weekly-review-controls"><label for="reviewWeek">Learning week</label><select id="reviewWeek" data-review-week>${curriculum.weeks.map(item => `<option value="${item.n}" ${item.n === week.n ? 'selected' : ''}>Week ${item.n} · ${esc(item.title)}</option>`).join('')}</select><span class="sub">Activity is tagged to the active curriculum week, not a calendar date. Existing history without a week tag is not assigned retrospectively.</span></div>
+    <div class="review-grid weekly-review-summary">
+      <article class="panel review-card"><h3>Current progress snapshot</h3><strong class="review-number">${completedTasks.length}/${tasks.length} tasks · ${percentage}%</strong><p>Calculated from current objective, exercise, deliverable, challenge, and interview checkboxes. This is not a historical record.</p></article>
+      <article class="panel review-card"><h3>Recorded activity in Week ${week.n}</h3><ul class="review-counts"><li>Completed learning tasks <b>${count('task-completed')}</b></li><li>Completed project milestones <b>${count('project-milestone-completed')}</b></li><li>Practiced technologies <b>${practicedTechnologies.length}</b></li><li>Project evidence updates <b>${count('project-milestone-completed') + count('project-milestone-reopened') + count('evidence')}</b></li><li>Revisited or reopened <b>${count('revisited') + count('task-reopened') + count('project-milestone-reopened')}</b></li><li>Deferred <b>${count('deferred')}</b></li><li>Skipped <b>${count('skipped')}</b></li></ul></article>
+    </div>
+    <div class="review-grid">
+      <article class="panel review-card"><h3>Recorded completed activities</h3>${activityRows(reviewActivity)}</article>
+      <article class="panel review-card"><h3>Outstanding tasks · ${outstandingTasks.length}</h3>${outstandingTasks.length ? `<ul>${outstandingTasks.slice(0, 10).map(task => `<li>${esc(task.label)} <button type="button" class="text-btn" data-open-week="${week.n}" data-open-phase="${task.id.includes('-e') ? 'practice' : task.id.includes('-i') ? 'review' : task.id.includes('-d') || task.id.includes('challenge') ? 'complete' : 'learn'}">Open Week ${week.n}</button></li>`).join('')}</ul>${outstandingTasks.length > 10 ? `<p class="sub">Showing 10 of ${outstandingTasks.length}; open the weekly roadmap for the full list.</p>` : ''}` : '<p class="empty-state">All tracked learning items in this week are complete. The weekly gate still requires its deliverable and assessment.</p>'}</article>
+      <article class="panel review-card"><h3>Revisited or reopened work</h3>${activityRows(review)}</article>
+      <article class="panel review-card"><h3>Deferred work</h3>${activityRows(deferred)}</article>
+      <article class="panel review-card"><h3>Skipped work</h3>${activityRows(skipped)}</article>
+      <article class="panel review-card"><h3>Project progress snapshot</h3>${projectStates.length ? `<ul>${projectStates.map(state => `<li><b>${state.project.id} · ${esc(state.project.name)}</b> · ${state.completed}/${state.total} current checklist items <button type="button" class="text-btn" data-open-project="${state.project.id}">Open plan</button></li>`).join('')}</ul><p class="sub">These are current project totals, not claims that the changes happened in this week.</p>` : '<p class="empty-state">No project is linked to this curriculum week.</p>'}</article>
+      ${otherHistory.length ? `<article class="panel review-card"><h3>Earlier recorded history · week not tagged</h3><p class="sub">These events have timestamps but predate week-tagged activity. They are not included in this week’s counts.</p>${activityRows(otherHistory.slice(-8).reverse().map(event => ({ ...event, week: week.n })))}</article>` : ''}
+    </div>
+    ${designSectionHeader('Reflection', 'Your reflection is saved locally and remains editable. It is not activity telemetry.')}
+    <form class="panel weekly-reflection" data-review-form="${week.n}">
+      ${[['learned','What I learned'],['difficult','What I found difficult'],['built','What I built'],['improve','What I should improve next week']].map(([key,label]) => `<label>${label}<textarea maxlength="2000" rows="3" data-review-field="${key}" aria-label="Week ${week.n}: ${label}">${esc(reflections[key] || '')}</textarea></label>`).join('')}
+      <small id="reviewSaveStatus" role="status" aria-live="polite">${reflections.updatedAt ? `Saved locally · ${new Date(reflections.updatedAt).toLocaleString()}` : 'Reflection not yet saved.'}</small>
+    </form>
+    ${designSectionHeader('Suggested priorities', `Deterministic recommendations based on saved progress for selected Week ${week.n}; unresolved prerequisites and unfinished work take priority.`)}
+    <article class="panel review-card"><ul class="priority-list">${priorities.length ? priorities.slice(0, 5).map(renderPriority).join('') : '<li>No outstanding priority was found in the tracked curriculum state. Review the current vacancy or choose a project improvement.</li>'}</ul></article>`;
+};
+
+window.dependencies = function dependencies() {
+  const report = dependencyGraphReport();
+  const selected = curriculum.technologies.find(item => item.id === selectedDependencySkill) || curriculum.technologies[0];
+  if (!selected) return;
+  const incoming = skillDependencies.filter(edge => edge.skill === selected.id);
+  const outgoing = skillDependencies.filter(edge => edge.prerequisite === selected.id);
+  const readiness = skillDependencyReadiness(selected.id);
+  const week = curriculum.weeks.find(item => item.n === selected.week);
+  const relatedProjects = designProjectEvidenceProjects(selected);
+  const tasks = [...week.objectives, ...week.exercises].slice(0, 5);
+  const status = designDependencyVisualStatus(selected);
+  const nodes = curriculum.technologies.map(item => {
+    const skillReadiness = skillDependencyReadiness(item.id);
+    const visualStatus = designDependencyVisualStatus(item);
+    return `<button type="button" class="dependency-node ${item.id === selected.id ? 'selected' : ''} status-${visualStatus.toLowerCase().replace(/[^a-z0-9]+/g, '-')}" data-select-skill="${item.id}" data-skill-search="${esc(`${item.name} ${item.category} ${item.project}`.toLowerCase())}" aria-pressed="${item.id === selected.id}">
+      <span class="dependency-node-title">${esc(item.name)}</span><span class="tag ${item.priority.toLowerCase()}">${esc(item.priority)}</span><span class="dependency-node-status">${esc(visualStatus)}</span><small>${skillReadiness.blocked.length ? `Blocked by ${skillReadiness.blocked.length} required prerequisite(s)` : 'Required prerequisites complete'}</small>
+    </button>`;
+  }).join('');
+  const competencyOptions = ['', ...skillCompetencyStates].map(value =>
+    `<option value="${esc(value)}" ${S.competency[selected.id] === value ? 'selected' : ''}>${value ? esc(value) : 'Use tracked learning status'}</option>`
+  ).join('');
+  $('#view-dependencies').innerHTML = `
+    ${designHeader('SKILL DEPENDENCY MAP', 'Skill dependencies', 'Explore prerequisite and recommended relationships curated from the existing curriculum. Edges guide learning; they do not enforce a sequence.', `${skillDependencies.length} RELATIONSHIPS`)}
+    ${!report.valid ? `<p class="dependency-error" role="alert">Dependency data needs correction: ${report.errors.map(esc).join(' ')}</p>` : ''}
+    <div class="dependency-layout">
+      <section class="panel dependency-browser" aria-label="Searchable skill dependency nodes">
+        <label class="dependency-search-label" for="dependencySearch">Find a technology</label><input id="dependencySearch" class="skill-search" type="search" placeholder="Search technologies…" aria-label="Search dependency graph">
+        <div class="dependency-node-list">${nodes}</div>
+      </section>
+      <article class="panel dependency-detail">
+        <div class="eyebrow">SELECTED SKILL · WEEK ${selected.week}</div><h2>${esc(selected.name)}</h2>
+        <div class="tag-row">${designBadge(status, `status-${status.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`)}${designBadge(selected.priority, selected.priority.toLowerCase())}</div>
+        <p>${esc(selected.depth?.[0] || `${selected.category} is part of the structured learning curriculum.`)}</p>
+        <p><b>Why it matters:</b> ${esc(week.focus)}</p>
+        <p><b>Learning status:</b> ${esc(S.tech[selected.id] || 'Not Started')}. “Completed” means the learning plan was completed; independent proficiency is a separate explicit self-assessment.</p>
+        <label class="competency-control">Additional self-assessment
+          <select data-competency="${selected.id}" aria-label="${esc(selected.name)} applied or independent competency">${competencyOptions}</select>
+        </label>
+        <p class="sub">“Applied in Project” requires at least one saved related project evidence item. Selecting “Independently Proficient” asks for confirmation. Neither state is inferred from a checklist or learning status.</p>
+        <div class="dependency-detail-group"><h3>Prerequisites</h3>${incoming.length ? `<ul>${incoming.map(edge => {const prerequisite=curriculum.technologies.find(item=>item.id===edge.prerequisite);return `<li><button type="button" class="text-btn" data-select-skill="${edge.prerequisite}">${esc(prerequisite.name)}</button> · ${edge.required?'Required':'Recommended'} · ${esc(S.tech[edge.prerequisite]||'Not Started')}${edge.required&&S.tech[edge.prerequisite]!=='Completed'?' · incomplete':''}</li>`}).join('')}</ul>` : '<p class="empty-state">No prerequisite edge is recorded for this skill.</p>'}</div>
+        <div class="dependency-detail-group"><h3>Learning readiness</h3><p>${readiness.ready ? 'All required prerequisites are marked Completed. This skill is ready to learn; recommended prerequisites remain advisory.' : `Blocked by ${readiness.blocked.map(edge=>esc(curriculum.technologies.find(item=>item.id===edge.prerequisite)?.name||edge.prerequisite)).join(', ')}. This is guidance only.`}</p></div>
+        <div class="dependency-detail-group"><h3>Dependent technologies</h3>${outgoing.length ? `<ul>${outgoing.map(edge=>`<li><button type="button" class="text-btn" data-select-skill="${edge.skill}">${esc(curriculum.technologies.find(item=>item.id===edge.skill)?.name||edge.skill)}</button> · ${edge.required?'Required':'Recommended'} prerequisite</li>`).join('')}</ul>` : '<p class="empty-state">No downstream skill relationships are recorded.</p>'}</div>
+        <div class="dependency-detail-group"><h3>Related curriculum tasks</h3><p>${tasks.map(esc).join(' · ')}</p><button type="button" class="text-btn" data-open-week="${week.n}" data-open-phase="learn">Open Week ${week.n} learning plan</button></div>
+        <div class="dependency-detail-group"><h3>Related projects</h3>${relatedProjects.length ? relatedProjects.map(project=>`<button type="button" class="text-btn" data-open-project="${project.id}">${project.id} · ${esc(project.name)}</button>`).join(' ') : '<p class="empty-state">No project relationship is mapped.</p>'}</div>
+      </article>
+    </div>
+    ${designSectionHeader('Dependency relationships', 'Each line points from prerequisite to the skill it supports. Required relationships block the readiness indicator; recommended relationships never block it.')}
+    <div class="dependency-edge-list">${skillDependencies.map(edge=>`<div class="dependency-edge"><button type="button" class="text-btn" data-select-skill="${edge.prerequisite}">${esc(curriculum.technologies.find(item=>item.id===edge.prerequisite)?.name||edge.prerequisite)}</button><span aria-hidden="true">→</span><button type="button" class="text-btn" data-select-skill="${edge.skill}">${esc(curriculum.technologies.find(item=>item.id===edge.skill)?.name||edge.skill)}</button>${designBadge(edge.required?'Required':'Recommended', edge.required?'essential':'recommended')}</div>`).join('')}</div>
+    <p class="hours-note">Node states: Not Started, Learning, Practiced, Needs Revision, Completed learning plan, Applied in Project, or Independently Proficient. “Applied” and “Independently Proficient” are user-confirmed states, not automatic calculations.</p>`;
+  const query = $('#dependencySearch');
+  query.value = dependencySearchQuery;
+  window.filterDependencyNodes();
+};
+
+window.filterDependencyNodes = function filterDependencyNodes() {
+  const input = $('#dependencySearch');
+  if (!input) return;
+  dependencySearchQuery = input.value;
+  const query = input.value.trim().toLowerCase();
+  document.querySelectorAll('.dependency-node[data-skill-search]').forEach(node => {
+    node.hidden = Boolean(query && !node.dataset.skillSearch.includes(query));
+  });
+};
+
+window.evidence = function evidence() {
+  const metrics = designMetrics();
+  const projectCards = metrics.projectStates.map(state => {
+    const project = state.project;
+    const record = designCurrentEvidenceStatus(project.id);
+    const categories = Object.entries(projectEvidenceCriteria).map(([key, group]) => {
+      const required = group.items.filter(item => item.required);
+      const checked = required.filter(item => record.criteria[item.id]).length;
+      const optional = group.items.filter(item => !item.required);
+      return `<fieldset class="evidence-category"><legend>${esc(group.label)} · ${checked}/${required.length} required items evidenced</legend>
+        ${group.items.map(item => `<label class="evidence-check"><input type="checkbox" data-evidence-check="${project.id}" data-criterion="${item.id}" ${record.criteria[item.id]?'checked':''}><span>${esc(item.label)} ${item.required?designBadge('Required','essential'):designBadge('Optional','optional')}</span></label>`).join('')}
+        ${optional.length ? `<small class="evidence-optional-count">${optional.filter(item=>record.criteria[item.id]).length}/${optional.length} optional items evidenced</small>` : ''}
+      </fieldset>`;
+    }).join('');
+    const portfolioFields=[
+      ['github','GitHub repository URL'],['demo','Live demo URL'],['documentation','Documentation URL'],['screenshots','Demonstration screenshot URL']
+    ];
+    const statusOptions=evidenceStatuses.map(value=>`<option ${record.status===value?'selected':''}>${value}</option>`).join('');
+    return `<article class="panel evidence-project" id="evidence-${project.id}">
+      <div class="evidence-project-header"><div><span class="project-id">${project.id} · W${esc(project.weeks)}</span><h2>${esc(project.name)}</h2></div><label class="evidence-status-label">Project evidence status<select data-evidence-status="${project.id}" aria-label="${project.id} evidence status">${statusOptions}</select></label></div>
+      <p class="sub">${esc(project.purpose)}</p>
+      <p class="evidence-status-help">Current status is a user-entered self-assessment. “Verified” requires your explicit confirmation; links are not fetched or checked by this app.</p>
+      <div class="evidence-readiness">${calculateEvidenceReadiness(record).map(group=>`<div><b>${esc(group.label)}</b><span data-evidence-count="${project.id}:${group.key}">${group.evidenced}/${group.total} required</span>${group.optionalEvidence?`<small>+ ${group.optionalEvidence} optional</small>`:''}</div>`).join('')}</div>
+      <form class="evidence-form" data-evidence-form="${project.id}">
+        <label class="evidence-summary-field">Project summary and technologies<textarea name="summary" maxlength="2000" rows="3" placeholder="Summarize what you built and the technologies used.">${esc(record.summary)}</textarea></label>
+        <div class="evidence-links">${portfolioFields.map(([key,label])=>`<label>${label}<input type="url" name="${key}" maxlength="2000" inputmode="url" value="${esc(record.links[key])}" placeholder="https://…"></label>`).join('')}</div>
+        <button class="secondary-btn" type="submit">Save project links and summary</button>
+      </form>
+      <div class="evidence-criteria">${categories}</div>
+      <p class="sub">Required checklist evidence is displayed as category counts. No overall percentage is used; optional items do not affect required readiness counts.</p>
+      <p class="sub">Existing project roadmap checklist: ${state.completed}/${state.total} items currently checked.</p>
+    </article>`;
+  }).join('');
+  $('#view-evidence').innerHTML=`
+    ${designHeader('PROJECT EVIDENCE', 'Project evidence tracker', 'Turn roadmap projects into reviewable portfolio evidence. Record links and checklist evidence manually; this static site does not verify external repositories or demonstrations.', `${curriculum.projects.length} PROJECTS`)}
+    <div class="readiness-notice panel"><b>Evidence remains browser-local.</b><span>Project descriptions and evidence criteria are static repository content. Your statuses, notes, links, and checklist state are private to this browser unless you export a backup.</span></div>
+    <div class="evidence-project-list">${projectCards}</div>`;
+};
+
 window.readiness = function readiness() {
   const metrics = designMetrics();
   const weights = S.roleWeights;
@@ -756,7 +966,7 @@ window.progress = function progress() {
 };
 
 window.all = function all() {
-  overview(); weeks(); projects(); skills(); resources(); readiness(); portfolio(); analytics(); settings(); progress();
+  overview(); weeks(); skills(); weeklyReview(); dependencies(); projects(); evidence(); resources(); readiness(); portfolio(); analytics(); settings(); progress();
 };
 
 window.view = function view(name) {
@@ -777,6 +987,9 @@ window.view = function view(name) {
   if (routeChanged) window.scrollTo(0, 0);
   if (routeChanged && name === 'analytics') analytics();
   if (routeChanged && name === 'settings') settings();
+  if (routeChanged && name === 'weekly-review') weeklyReview();
+  if (routeChanged && name === 'dependencies') dependencies();
+  if (routeChanged && name === 'evidence') evidence();
 };
 
 function designIndexSearchItems() {
@@ -919,6 +1132,16 @@ window.addEventListener('hashchange', () => {
 
 document.addEventListener('input', event => {
   if (event.target.matches('#skillSearch')) window.filter();
+  if (event.target.matches('#dependencySearch')) window.filterDependencyNodes();
+  if (event.target.matches('[data-review-field]')) {
+    const field = event.target;
+    const week = field.closest('[data-review-form]')?.dataset.reviewForm;
+    if (!week) return;
+    clearTimeout(reviewSaveTimers.get(week));
+    const status = $('#reviewSaveStatus');
+    if (status) status.textContent = 'Saving reflection…';
+    reviewSaveTimers.set(week, setTimeout(() => designSaveReview(field), 300));
+  }
   if (event.target.matches('[data-note]')) {
     const field = event.target;
     const key = field.dataset.note;
@@ -927,6 +1150,168 @@ document.addEventListener('input', event => {
     if (status) status.textContent = 'Saving…';
     designNoteTimers.set(key, setTimeout(() => designSaveNote(field), 300));
   }
+});
+
+function designSaveReview(field) {
+  const form = field.closest('[data-review-form]');
+  if (!form) return;
+  const week = Number(form.dataset.reviewForm);
+  const key = String(week);
+  clearTimeout(reviewSaveTimers.get(key));
+  reviewSaveTimers.delete(key);
+  const review = { ...(S.reviews[key] || { learned: '', difficult: '', built: '', improve: '' }) };
+  review[field.dataset.reviewField] = field.value.slice(0, 2000);
+  if (['learned', 'difficult', 'built', 'improve'].every(name => !review[name].trim())) {
+    delete S.reviews[key];
+    const saved = save();
+    const status = $('#reviewSaveStatus');
+    if (status) status.textContent = saved ? 'Reflection cleared.' : 'Save failed; export your progress before leaving.';
+    return;
+  }
+  review.updatedAt = new Date().toISOString();
+  S.reviews[key] = review;
+  const saved = save();
+  const status = $('#reviewSaveStatus');
+  if (status) status.textContent = saved ? `Saved locally · ${new Date(review.updatedAt).toLocaleString()}` : 'Save failed; export your progress before leaving.';
+}
+
+document.addEventListener('change', event => {
+  const target = event.target;
+  if (target.matches('[data-review-week]')) {
+    selectedReviewWeek = Number(target.value);
+    weeklyReview();
+    return;
+  }
+  if (target.matches('[data-competency]')) {
+    const id = target.dataset.competency;
+    const technology = curriculum.technologies.find(item => item.id === id);
+    const next = target.value;
+    const previous = S.competency[id] || '';
+    if (!technology) return;
+    if (next === 'Applied in Project') {
+      const relatedProjects = designProjectEvidenceProjects(technology);
+      const hasEvidence = relatedProjects.some(project => {
+        const record = S.projectEvidence[project.id];
+        return record && Object.values(record.criteria).some(Boolean);
+      });
+      if (!hasEvidence) {
+        target.value = previous;
+        toast('Add at least one related project evidence item before marking this skill applied.');
+        return;
+      }
+    }
+    if (next === 'Independently Proficient' &&
+      !confirm(`Confirm that you can use ${technology.name} independently and explain your decisions. This is your self-assessment, not an external certification.`)) {
+      target.value = previous;
+      return;
+    }
+    if (next && !skillCompetencyStates.includes(next)) {
+      target.value = previous;
+      toast('Unsupported competency status.');
+      return;
+    }
+    if (next) S.competency[id] = next;
+    else delete S.competency[id];
+    if (previous !== next) recordWeeklyActivity('technology-status', id, technology.name, `${previous || S.tech[id] || 'Not Started'} → ${next || S.tech[id] || 'Not Started'}`, undefined, S.tech[id] || 'Not Started');
+    save();
+    dependencies();
+    return;
+  }
+  if (target.matches('[data-evidence-check]')) {
+    const projectId = target.dataset.evidenceCheck;
+    const criterion = target.dataset.criterion;
+    const project = curriculum.projects.find(item => item.id === projectId);
+    if (!project || !evidenceCriterionIds().includes(criterion)) return;
+    const record = designCurrentEvidenceStatus(projectId);
+    const criterionRule = Object.values(projectEvidenceCriteria).flatMap(group => group.items).find(item => item.id === criterion);
+    const needsDowngrade = record.status === 'Completed' && criterionRule.required && !target.checked;
+    if (needsDowngrade && !confirm('Removing this required evidence means the project no longer meets completion criteria. Downgrade its status to Verified?')) {
+      target.checked = true;
+      return;
+    }
+    let update;
+    try {
+      update = updateProjectEvidenceCriterion(projectId, criterion, target.checked, needsDowngrade);
+    } catch (error) {
+      target.checked = record.criteria[criterion] === true;
+      toast(error instanceof Error ? error.message : 'Project evidence could not be updated.');
+      return;
+    }
+    if (update.statusChanged) {
+      recordWeeklyActivity('evidence', `${projectId}:status`, project.name, 'Evidence status changed: Completed → Verified.');
+      window.recordLearningActivity('project', project.name, 'Evidence status changed: Completed → Verified.');
+    }
+    recordWeeklyActivity('evidence', `${projectId}:${criterion}`, project.name, `${target.checked ? 'Evidence recorded' : 'Evidence unmarked'}: ${criterion}.`);
+    save();
+    evidence();
+    requestAnimationFrame(() => document.querySelector(`[data-evidence-check="${projectId}"][data-criterion="${criterion}"]`)?.focus());
+    return;
+  }
+  if (target.matches('[data-evidence-status]')) {
+    const projectId = target.dataset.evidenceStatus;
+    const project = curriculum.projects.find(item => item.id === projectId);
+    if (!project) return;
+    const record = designCurrentEvidenceStatus(projectId);
+    const previous = record.status;
+    const next = target.value;
+    if (!evidenceStatuses.includes(next)) {
+      target.value = previous;
+      toast('Unsupported project evidence status.');
+      return;
+    }
+    if (next === 'Verified' && !confirm('Confirm that you personally reviewed this project evidence. The app does not open or verify the links.')) {
+      target.value = previous;
+      return;
+    }
+    if (next === 'Completed' && previous !== 'Verified') {
+      target.value = previous;
+      toast('Mark the evidence Verified with your explicit confirmation before completing the project evidence record.');
+      return;
+    }
+    try {
+      updateProjectEvidenceStatus(projectId, next, next === 'Verified');
+    } catch (error) {
+      target.value = previous;
+      toast(error instanceof Error ? error.message : 'Project evidence status could not be updated.');
+      return;
+    }
+    recordWeeklyActivity('evidence', `${projectId}:status`, project.name, `Evidence status changed: ${previous} → ${next}.`);
+    window.recordLearningActivity('project', project.name, `Evidence status changed: ${previous} → ${next}.`);
+    save();
+    evidence();
+    requestAnimationFrame(() => document.querySelector(`[data-evidence-status="${projectId}"]`)?.focus());
+  }
+});
+
+document.addEventListener('submit', event => {
+  const form = event.target.closest('[data-evidence-form]');
+  if (!form) return;
+  event.preventDefault();
+  const projectId = form.dataset.evidenceForm;
+  const project = curriculum.projects.find(item => item.id === projectId);
+  if (!project) return;
+  const values = new FormData(form);
+  const current = designCurrentEvidenceStatus(projectId);
+  const summary = String(values.get('summary') || '').trim();
+  const links = Object.fromEntries(['github', 'demo', 'documentation', 'screenshots'].map(key => [key, String(values.get(key) || '').trim()]));
+  if (summary.length > 2000 || Object.values(links).some(value => !validEvidenceUrl(value))) {
+    toast('Use valid http(s) links without embedded credentials and keep each URL within 2,000 characters.');
+    return;
+  }
+  const next = normalizeProjectEvidence({ ...current, summary, links });
+  const changed = summary !== current.summary || Object.keys(links).some(key => links[key] !== current.links[key]);
+  S.projectEvidence[projectId] = next;
+  if (changed) {
+    recordWeeklyActivity('evidence', `${projectId}:links`, project.name, 'Updated project summary or reference links.');
+    window.recordLearningActivity('project', project.name, 'Updated project summary or reference links.');
+  }
+  save();
+  evidence();
+  toast('Project evidence saved in this browser.');
+});
+
+document.addEventListener('focusout', event => {
+  if (event.target instanceof Element && event.target.matches('[data-review-field]')) designSaveReview(event.target);
 });
 
 function designSaveNote(field) {
@@ -946,6 +1331,12 @@ document.addEventListener('focusout', event => {
 document.addEventListener('click', event => {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+  const selectedSkill = target.closest('[data-select-skill]');
+  if (selectedSkill) {
+    selectedDependencySkill = selectedSkill.dataset.selectSkill;
+    dependencies();
+    return;
+  }
   if (!target.closest('.search-wrap') && !$('#searchResults').hidden) designCloseSearch(true);
   const weekAnchor = target.closest('[data-week-anchor]');
   if (weekAnchor) {

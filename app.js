@@ -1,5 +1,67 @@
 const K='healthtech-roadmap-v1';
 let storageReadFailed=false,storageDataWasSanitized=false;
+const isRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const validEvidenceUrl=value=>{
+  if(value==='')return true;
+  if(typeof value!=='string'||value.length>2000)return false;
+  try{const parsed=new URL(value);return ['http:','https:'].includes(parsed.protocol)&&!parsed.username&&!parsed.password}
+  catch(error){return false}
+};
+const evidenceCriterionIds=()=>Object.values(projectEvidenceCriteria).flatMap(group=>group.items.map(item=>item.id));
+function normalizeProjectEvidence(value){
+  if(!isRecord(value)||Object.keys(value).some(key=>!['status','summary','links','criteria'].includes(key)))throw new Error('Project evidence record is invalid.');
+  const links=value.links===undefined?{}:value.links;
+  const criteria=value.criteria===undefined?{}:value.criteria;
+  const linkKeys=['github','demo','documentation','screenshots'];
+  if(!isRecord(links)||Object.keys(links).some(key=>!linkKeys.includes(key))||
+    linkKeys.some(key=>links[key]!==undefined&&!validEvidenceUrl(links[key])))throw new Error('Project evidence contains an invalid URL.');
+  if(!isRecord(criteria)||Object.keys(criteria).some(key=>!evidenceCriterionIds().includes(key))||
+    Object.values(criteria).some(checked=>typeof checked!=='boolean'))throw new Error('Project evidence checklist is invalid.');
+  const status=value.status===undefined?'Not Started':value.status;
+  const summary=value.summary===undefined?'':value.summary;
+  if(!evidenceStatuses.includes(status)||typeof summary!=='string'||summary.length>2000)throw new Error('Project evidence status or summary is invalid.');
+  const normalized={
+    status,summary,
+    links:Object.fromEntries(linkKeys.map(key=>[key,links[key]||''])),
+    criteria:Object.fromEntries(evidenceCriterionIds().map(id=>[id,criteria[id]===true]))
+  };
+  const hasEvidence=Object.values(normalized.criteria).some(Boolean)||Object.values(normalized.links).some(Boolean)||Boolean(normalized.summary.trim());
+  const requiredCriteria=Object.values(projectEvidenceCriteria).flatMap(group=>group.items.filter(item=>item.required));
+  if(status==='Verified'&&!hasEvidence)throw new Error('Project evidence must be recorded before it can be marked Verified.');
+  if(status==='Completed'&&requiredCriteria.some(item=>!normalized.criteria[item.id]))throw new Error('All required project evidence criteria must be checked before completion.');
+  return normalized;
+}
+function normalizeWeeklyReviews(value){
+  if(value===undefined)return{};
+  if(!isRecord(value))throw new Error('Weekly reviews are invalid.');
+  const fields=['learned','difficult','built','improve'];
+  const clean={};
+  for(const [week,review] of Object.entries(value)){
+    if(!/^(?:[1-9]|10)$/.test(week)||!isRecord(review)||
+      Object.keys(review).some(key=>!fields.includes(key)&&key!=='updatedAt')||
+      fields.some(key=>review[key]!==undefined&&(typeof review[key]!=='string'||review[key].length>2000))||
+      (review.updatedAt!==undefined&&(typeof review.updatedAt!=='string'||!Number.isFinite(Date.parse(review.updatedAt)))))throw new Error('A weekly reflection is invalid.');
+    clean[week]={...Object.fromEntries(fields.map(key=>[key,review[key]||''])),...(review.updatedAt?{updatedAt:review.updatedAt}:{})};
+  }
+  return clean;
+}
+function normalizeActivity(value){
+  if(value===undefined)return[];
+  if(!Array.isArray(value)||value.length>300)throw new Error('Learning activity is invalid.');
+  const types=['task-completed','task-reopened','deferred','skipped','revisited','project-progress','project-milestone-completed','project-milestone-reopened','technology-status','assessment','week-completed','evidence'];
+  const unique=new Map();
+  for(const event of value){
+    if(!isRecord(event)||Object.keys(event).some(key=>!['at','week','type','ref','label','detail','status'].includes(key))||
+      typeof event.at!=='string'||!Number.isFinite(Date.parse(event.at))||!Number.isInteger(event.week)||event.week<1||event.week>10||
+      !types.includes(event.type)||typeof event.ref!=='string'||event.ref.length>80||
+      typeof event.label!=='string'||event.label.length>200||typeof event.detail!=='string'||event.detail.length>300||
+      (event.status!==undefined&&(!LEARNING_STATUSES.includes(event.status)||event.type!=='technology-status')))throw new Error('Learning activity contains invalid data.');
+    const clean={at:event.at,week:event.week,type:event.type==='project-progress'?'evidence':event.type,ref:event.ref,label:event.label,detail:event.detail};
+    if(event.status!==undefined)clean.status=event.status;
+    unique.set(JSON.stringify(clean),clean);
+  }
+  return [...unique.values()].slice(-300);
+}
 const S=(()=>{
   try{
     const stored=localStorage.getItem(K);
@@ -53,6 +115,29 @@ const historyWasProvided=S.history!==undefined,historyWasArray=Array.isArray(S.h
 const previousHistoryLength=Array.isArray(S.history)?S.history.length:0;
 S.history=Array.isArray(S.history)?S.history.filter(event=>event&&typeof event==='object'&&typeof event.at==='string'&&Number.isFinite(Date.parse(event.at))&&['milestone','project','status','assessment'].includes(event.type)&&typeof event.label==='string'&&event.label.length<=200&&typeof event.detail==='string'&&event.detail.length<=300).slice(-50):[];
 if(historyWasProvided&&(!historyWasArray||S.history.length!==previousHistoryLength))storageDataWasSanitized=true;
+if(S.activity===undefined)S.activity=[];
+else try{const normalized=normalizeActivity(S.activity);if(normalized.length!==S.activity.length)storageDataWasSanitized=true;S.activity=normalized}
+catch(error){
+  const valid=Array.isArray(S.activity)?S.activity.filter(event=>{try{normalizeActivity([event]);return true}catch(invalidEvent){return false}}):[];
+  S.activity=normalizeActivity(valid.slice(-300));storageDataWasSanitized=true;
+}
+if(S.reviews===undefined)S.reviews={};
+else try{S.reviews=normalizeWeeklyReviews(S.reviews)}
+catch(error){
+  const valid={};
+  if(isRecord(S.reviews))for(const [week,review] of Object.entries(S.reviews)){try{valid[week]=normalizeWeeklyReviews({[week]:review})[week]}catch(invalidReview){storageDataWasSanitized=true}}
+  S.reviews=valid;storageDataWasSanitized=true;
+}
+if(S.competency===undefined)S.competency={};
+else if(!isRecord(S.competency)){S.competency={};storageDataWasSanitized=true}
+for(const [id,status] of Object.entries(S.competency))if(!curriculum.technologies.some(item=>item.id===id)||!skillCompetencyStates.includes(status)){delete S.competency[id];storageDataWasSanitized=true}
+if(S.projectEvidence===undefined)S.projectEvidence={};
+else if(!isRecord(S.projectEvidence)){S.projectEvidence={};storageDataWasSanitized=true}
+for(const [id,record] of Object.entries(S.projectEvidence)){
+  if(!curriculum.projects.some(project=>project.id===id)){delete S.projectEvidence[id];storageDataWasSanitized=true;continue}
+  try{S.projectEvidence[id]=normalizeProjectEvidence(record)}
+  catch(error){delete S.projectEvidence[id];storageDataWasSanitized=true}
+}
 if(!['light','dark'].includes(S.theme)){if(S.theme!==undefined)storageDataWasSanitized=true;S.theme='light'}
 if(!Number.isInteger(S.open)||S.open<0||S.open>10){if(S.open!==undefined)storageDataWasSanitized=true;S.open=0}
 const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -65,15 +150,77 @@ function save(){
 }
 function view(n){$$('.view').forEach(x=>x.classList.toggle('active',x.id==='view-'+n));$$('[data-view]').forEach(x=>x.classList.toggle('active',x.dataset.view===n));$('#crumbCurrent').textContent=({overview:'Overview',weeks:'Weekly roadmap',projects:'Projects',skills:'Technology tracker',readiness:'Job readiness',portfolio:'Portfolio review',resources:'Resources'})[n];location.hash=n;$('#sidebar').classList.remove('show')}
 window.recordLearningActivity=(type,label,detail)=>{S.history.push({at:new Date().toISOString(),type,label:String(label).slice(0,200),detail:String(detail).slice(0,300)});S.history=S.history.slice(-50)};
+function recordWeeklyActivity(type,ref,label,detail,week,currentStatus){
+  const currentWeek=week||curriculum.weeks.find(item=>!S.checks[`week-done-${item.n}`])?.n||curriculum.weeks.length;
+  const event={at:new Date().toISOString(),week:currentWeek,type,ref:String(ref).slice(0,80),label:String(label).slice(0,200),detail:String(detail).slice(0,300)};
+  if(currentStatus)event.status=currentStatus;
+  const signature=JSON.stringify({...event,at:''});
+  const today=event.at.slice(0,10);
+  if(S.activity.some(item=>JSON.stringify({...item,at:''})===signature&&item.at.slice(0,10)===today))return false;
+  S.activity.push(event);S.activity=S.activity.slice(-300);return true;
+}
+function dependencyGraphReport(technologies=curriculum.technologies,edges=skillDependencies){
+  const ids=new Set(technologies.map(item=>item.id)),adjacency=new Map([...ids].map(id=>[id,[]])),errors=[];
+  for(const edge of edges){
+    if(!ids.has(edge.prerequisite)||!ids.has(edge.skill)){errors.push(`Unknown skill reference: ${edge.prerequisite} → ${edge.skill}`);continue}
+    if(!adjacency.get(edge.prerequisite).includes(edge.skill))adjacency.get(edge.prerequisite).push(edge.skill);
+  }
+  const visiting=new Set(),visited=new Set();
+  function visit(id){
+    if(visiting.has(id)){errors.push(`Circular skill dependency includes ${id}.`);return}
+    if(visited.has(id))return;
+    visiting.add(id);
+    for(const next of adjacency.get(id)||[])visit(next);
+    visiting.delete(id);visited.add(id);
+  }
+  for(const id of ids)visit(id);
+  return{valid:errors.length===0,errors};
+}
+function skillDependencyReadiness(id,edges=skillDependencies,statuses=S.tech){
+  const prerequisites=edges.filter(edge=>edge.skill===id);
+  const required=prerequisites.filter(edge=>edge.required);
+  const blocked=required.filter(edge=>statuses[edge.prerequisite]!=='Completed');
+  return{ready:blocked.length===0,prerequisites,blocked,recommended:prerequisites.filter(edge=>!edge.required)};
+}
+function calculateEvidenceReadiness(record,criteria=projectEvidenceCriteria){
+  const evidence=record||{criteria:{}};
+  return Object.entries(criteria).map(([key,group])=>{
+    const required=group.items.filter(item=>item.required);
+    const evidenced=required.filter(item=>evidence.criteria?.[item.id]===true).length;
+    return{key,label:group.label,evidenced,total:required.length,optionalEvidence:group.items.filter(item=>!item.required&&evidence.criteria?.[item.id]===true).length};
+  });
+}
+function updateProjectEvidenceStatus(projectId,status,confirmed=false){
+  if(!curriculum.projects.some(project=>project.id===projectId))throw new Error('Unknown project.');
+  if(!evidenceStatuses.includes(status))throw new Error('Unsupported project evidence status.');
+  const record=normalizeProjectEvidence(S.projectEvidence[projectId]||{});
+  if(status==='Verified'&&!confirmed)throw new Error('Explicit confirmation is required to verify project evidence.');
+  if(status==='Completed'&&record.status!=='Verified')throw new Error('Verify project evidence before completing its record.');
+  record.status=status;
+  S.projectEvidence[projectId]=normalizeProjectEvidence(record);
+  return record;
+}
+function updateProjectEvidenceCriterion(projectId,criterion,checked,confirmDowngrade=false){
+  if(!curriculum.projects.some(project=>project.id===projectId))throw new Error('Unknown project.');
+  if(!evidenceCriterionIds().includes(criterion)||typeof checked!=='boolean')throw new Error('Invalid project evidence criterion update.');
+  const record=normalizeProjectEvidence(S.projectEvidence[projectId]||{});
+  const item=Object.values(projectEvidenceCriteria).flatMap(group=>group.items).find(entry=>entry.id===criterion);
+  const statusChanged=record.status==='Completed'&&item.required&&!checked;
+  if(statusChanged&&!confirmDowngrade)throw new Error('Confirmation is required to remove required evidence from a completed project.');
+  if(statusChanged)record.status='Verified';
+  record.criteria[criterion]=checked;
+  S.projectEvidence[projectId]=normalizeProjectEvidence(record);
+  return{record:S.projectEvidence[projectId],statusChanged,previousStatus:statusChanged?'Completed':record.status};
+}
 function updateTechnologyStatus(id,status){
   if(!curriculum.technologies.some(item=>item.id===id))throw new Error('Unknown technology.');
   if(!LEARNING_STATUSES.includes(status))throw new Error('Unsupported learning status.');
   const previous=S.tech[id]||'Not Started';
   S.tech[id]=status;
-  if(previous!==status)window.recordLearningActivity('status',curriculum.technologies.find(item=>item.id===id).name,`${previous} → ${status}`);
+  if(previous!==status){const technology=curriculum.technologies.find(item=>item.id===id);window.recordLearningActivity('status',technology.name,`${previous} → ${status}`);recordWeeklyActivity('technology-status',id,technology.name,`${previous} → ${status}`,undefined,status)}
   return previous;
 }
-function createProgressBackup(){return{format:'healthtech-roadmap-progress',schemaVersion:3,version:4,exportedAt:new Date().toISOString(),progress:S}}
+function createProgressBackup(){return{format:'healthtech-roadmap-progress',schemaVersion:4,version:5,exportedAt:new Date().toISOString(),progress:S}}
 /* Detailed audit renderers extend the original lightweight screens while preserving navigation and storage. */
 function refreshGates(){for(const w of curriculum.weeks){let deliver=w.deliverables.some((_,i)=>S.checks[`w${w.n}-d${i}`]),pass=deliver&&Number(S.scores[w.n]||0)>=w.assessment.passScore;S.checks[`week-done-${w.n}`]=pass}}
 function overview(){refreshGates();let ws=curriculum.weeks,d=ws.filter(w=>S.checks['week-done-'+w.n]).length,h=ws.reduce((a,b)=>a+b.hours,0),active=Math.min(10,d+1),over=Object.entries(S.deferred).filter(([id,due])=>due<=active&&!S.checks[id]);$('#view-overview').innerHTML=`<div class="heading-row"><div><div class="eyebrow">10-WEEK TECHNICAL ROADMAP · VIENNA</div><h1>Build your HealthTech engineering profile</h1><p class="sub">A flexible, evidence-led plan for research and technology roles. No employment outcome is guaranteed.</p></div><div class="date-chip">${h} ESTIMATED HOURS</div></div><div class="stats"><div class="stat"><div class="stat-head">Overall completion <span class="stat-icon">◴</span></div><strong id="pct">0%</strong><small>tasks, assessments, skills and portfolio review</small></div><div class="stat"><div class="stat-head">Project plans <span class="stat-icon">⌘</span></div><strong>08</strong><small>sequenced engineering deliverables</small></div><div class="stat"><div class="stat-head">Weekly estimate <span class="stat-icon">◷</span></div><strong>32<small> hrs</small></strong><small>roughly 5–6 hours × 6 days</small></div><div class="stat"><div class="stat-head">Suggested next week <span class="stat-icon">▤</span></div><strong>${active}<small> / 10</small></strong><small>you can defer or revisit any task</small></div></div><div class="grid-main"><div class="panel"><div class="panel-head"><div><h2>Roadmap at a glance</h2><p>Each week needs a deliverable and assessment score ≥ 3/5 to count complete.</p></div><button class="text-btn" data-goto="weeks">Open roadmap →</button></div><div class="week-list">${ws.map(w=>`<div class="week-item ${S.checks['week-done-'+w.n]?'complete':''}"><span class="week-no">${S.checks['week-done-'+w.n]?'✓':String(w.n).padStart(2,'0')}</span><div><b>${w.title}</b><small>${w.focus}</small></div><span class="week-meta">${w.hours}h</span></div>`).join('')}</div></div><div class="panel"><div class="panel-head"><div><h2>Career targets</h2><p>General role mapping; verify each live vacancy</p></div><button class="text-btn" data-goto="readiness">Role map →</button></div><div class="role-list">${curriculum.roles.map(r=>`<div class="role-line"><b>${r.name}</b><small>${r.mandatory.slice(0,4).join(' · ')}</small></div>`).join('')}</div></div></div><div class="focus-card"><div><div class="eyebrow">SUGGESTED NEXT</div><h3>Week ${active} — ${ws[active-1].title}</h3><p>${ws[active-1].focus}</p></div><button class="primary-btn" data-goto="weeks">Open this week →</button></div><div class="section-title"><h2>Recovery queue</h2><span class="sub">Deferred work stays available in its original place.</span></div><div class="panel recovery">${over.length?over.map(([id,due])=>`<div class="recovery-row"><span><b>${S.taskLabels[id]||id}</b><small>Moved to week ${due} · overdue</small></span><button class="text-btn" data-revisit="${id}">Revisit task →</button></div>`).join(''):'<p class="sub">No overdue deferred tasks.</p>'}${Object.entries(S.skipped).length?`<details><summary>Skipped topics (${Object.keys(S.skipped).length})</summary>${Object.entries(S.skipped).map(([id,reason])=>`<div class="recovery-row"><span>${S.taskLabels[id]||id}<small>Reason: ${reason}</small></span><button class="text-btn" data-unskip="${id}">Revisit</button></div>`).join('')}</details>`:''}</div><div class="section-title"><h2>Career focus</h2><span class="sub">English-friendly research/technology roles may be a sensible first search focus with A1 German. Language needs vary by team.</span></div><p class="sub">${curriculum.marketContext}</p>`}
@@ -97,12 +244,17 @@ document.addEventListener('click', e => {
   const defer = target.closest('[data-defer]');
   if (defer) {
     const id = defer.dataset.defer, base = S.deferred[id] || S.taskWeeks[id] || 1;
-    S.deferred[id] = Math.min(10, base + 1); save(); all(); toast(`Moved to week ${S.deferred[id]}`); return;
+    S.deferred[id] = Math.min(10, base + 1);
+    recordWeeklyActivity('deferred',id,S.taskLabels[id]||id,`Moved to week ${S.deferred[id]}.`);
+    save(); all(); toast(`Moved to week ${S.deferred[id]}`); return;
   }
   const skip = target.closest('[data-skip]');
   if (skip) {
     const reason = prompt('Why are you skipping this topic? You can revisit it later.');
-    if (reason?.trim()) { S.skipped[skip.dataset.skip] = reason.trim(); save(); all(); }
+    if (reason?.trim()) {
+      const id=skip.dataset.skip,trimmed=reason.trim();
+      if(S.skipped[id]!==trimmed){S.skipped[id]=trimmed;recordWeeklyActivity('skipped',id,S.taskLabels[id]||id,'Skipped with a reason recorded.');save();all()}
+    }
     return;
   }
   const unskip = target.closest('[data-unskip]');
@@ -110,6 +262,8 @@ document.addEventListener('click', e => {
   const revisit = target.closest('[data-revisit]');
   if (revisit) {
     const id = revisit.dataset.revisit, selector = `[data-id="${CSS.escape(id)}"]`, element = $(selector);
+    recordWeeklyActivity('revisited',id,S.taskLabels[id]||id,'Opened to revisit unfinished work.');
+    save();
     if (element) {
       const card = element.closest('.week-card');
       if (card) card.classList.add('open');
@@ -145,12 +299,17 @@ document.addEventListener('click', e => {
   if (target.closest('#menuToggle')) $('#sidebar').classList.toggle('show');
 });
 const weeklyGateSnapshot=()=>Object.fromEntries(curriculum.weeks.map(week=>[week.n,Boolean(S.checks[`week-done-${week.n}`])]));
-const recordNewlyPassedWeeks=before=>{for(const week of curriculum.weeks){if(!before[week.n]&&S.checks[`week-done-${week.n}`])window.recordLearningActivity?.('milestone',`Week ${week.n} complete`,`Completion gate passed with score ${S.scores[week.n]}/5.`)}};
+const recordNewlyPassedWeeks=before=>{for(const week of curriculum.weeks){if(!before[week.n]&&S.checks[`week-done-${week.n}`]){window.recordLearningActivity?.('milestone',`Week ${week.n} complete`,`Completion gate passed with score ${S.scores[week.n]}/5.`);recordWeeklyActivity('week-completed',`week-${week.n}`,`Week ${week.n} complete`,`Completion gate passed with score ${S.scores[week.n]}/5.`,week.n)}}};
 document.addEventListener('change',e=>{
   const x=e.target;
   if(x.matches('[data-g]')){
     const before=weeklyGateSnapshot(),group=x.dataset.g,id=x.dataset.id,wasChecked=Boolean(S[group]?.[id]);
     S[group]??={};S[group][id]=x.checked;
+    const weekMatch=id.match(/^w(\d+)/),projectMatch=id.match(/^(P\d+)-/);
+    if(weekMatch||projectMatch){
+      const type=projectMatch?(x.checked?'project-milestone-completed':'project-milestone-reopened'):x.checked?'task-completed':'task-reopened';
+      recordWeeklyActivity(type,id,S.taskLabels[id]||id,projectMatch?`${x.checked?'Completed':'Reopened'} a project milestone.`:x.checked?'Marked complete.':'Reopened for follow-up.');
+    }
     if(x.checked){delete S.deferred[id];delete S.skipped[id];if(!wasChecked&&group==='checks'){const project=id.match(/^(P\d+)-/),weekMilestone=id.match(/^w\d+-(d\d+|challenge)$/);if(project||weekMilestone)window.recordLearningActivity?.(project?'project':'milestone',S.taskLabels[id]||id,project?`${project[1]} project checklist advanced.`:`Week ${id.match(/^w(\d+)/)?.[1]||''} deliverable advanced.`)}}
     refreshGates();recordNewlyPassedWeeks(before);save();
     const active=$('.view.active')?.id;
@@ -160,7 +319,7 @@ document.addEventListener('change',e=>{
   if(x.matches('[data-score]')){
     const week=curriculum.weeks.find(item=>item.n===Number(x.dataset.score)),before=weeklyGateSnapshot(),previous=Number(S.scores[x.dataset.score]||0),score=Number(x.value);
     S.scores[x.dataset.score]=score;refreshGates();
-    if(week&&previous!==score&&score>0)window.recordLearningActivity?.('assessment',`Week ${week.n}`,`Self-assessment recorded: ${score}/5${score>=week.assessment.passScore?' (passing score)':''}.`);
+    if(week&&previous!==score&&score>0){const detail=`Self-assessment recorded: ${score}/5${score>=week.assessment.passScore?' (passing score)':''}.`;window.recordLearningActivity?.('assessment',`Week ${week.n}`,detail);recordWeeklyActivity('assessment',`week-${week.n}`,`Week ${week.n}`,detail,week.n)}
     recordNewlyPassedWeeks(before);save();weeks();overview();
   }
   if(x.matches('[data-rubric]')){S.rubric[x.dataset.rubric]=Number(x.value);save();portfolio()}
@@ -177,7 +336,6 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('input',e=>{if(e.target.matches('[data-evidence]')){S.rubric['note-'+e.target.dataset.evidence]=e.target.value;save()}});
 function filter(){let c=$('#skillCat')?.value||'',p=$('#skillPriority')?.value||'',s=$('#skillStatus')?.value||'';$$('#view-skills tbody tr').forEach(x=>x.hidden=!!(c&&x.dataset.cat!==c||p&&x.dataset.priority!==p||s&&x.dataset.status!==s))}
-const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function validateProgressMap(value, name, isValid, required = false) {
   if (value === undefined && !required) return {};
   if (!isRecord(value)) throw new Error(`The ${name} section is missing or invalid.`);
@@ -223,7 +381,7 @@ function validateProgressHistory(value) {
 function validateProgressBackup(payload) {
   if (!isRecord(payload)) throw new Error('The selected file is not a progress backup.');
   if (payload.format !== undefined && payload.format !== 'healthtech-roadmap-progress') throw new Error('This file is for a different application.');
-  if (payload.schemaVersion !== undefined && ![1, 2, 3].includes(payload.schemaVersion)) throw new Error('This progress backup version is not supported.');
+  if (payload.schemaVersion !== undefined && ![1, 2, 3, 4].includes(payload.schemaVersion)) throw new Error('This progress backup version is not supported.');
   if (payload.schemaVersion === undefined && payload.version !== undefined && payload.version !== 2) throw new Error('This progress backup version is not supported.');
   const schemaVersion = payload.schemaVersion || 1;
   const source = payload.progress === undefined ? payload : payload.progress;
@@ -231,6 +389,7 @@ function validateProgressBackup(payload) {
   const allowed = new Set(['checks', 'tech', 'interview', 'deferred', 'skipped', 'scores', 'rubric', 'taskLabels', 'taskWeeks', 'theme', 'open']);
   if (schemaVersion >= 2) { allowed.add('notes'); allowed.add('history'); }
   if (schemaVersion >= 3) { allowed.add('language'); allowed.add('roleWeights'); }
+  if (schemaVersion >= 4) { allowed.add('activity'); allowed.add('reviews'); allowed.add('competency'); allowed.add('projectEvidence'); }
   if (Object.keys(source).some(key => !allowed.has(key))) throw new Error('The progress backup contains unsupported fields.');
   const isWeek = value => Number.isInteger(value) && value >= 1 && value <= 10;
   const technologyStatuses = schemaVersion >= 2
@@ -260,6 +419,14 @@ function validateProgressBackup(payload) {
     notes: schemaVersion >= 2 ? validateProgressNotes(source.notes) : {},
     history: schemaVersion >= 2 ? validateProgressHistory(source.history) : [],
     language: schemaVersion >= 3 ? validateProgressMap(source.language, 'German milestones', (value, key) => LANGUAGE_TRACK_IDS.includes(key) && typeof value === 'boolean') : {},
+    activity: schemaVersion >= 4 ? normalizeActivity(source.activity) : [],
+    reviews: schemaVersion >= 4 ? normalizeWeeklyReviews(source.reviews) : {},
+    competency: schemaVersion >= 4 ? validateProgressMap(source.competency, 'skill competency', (value, key) => curriculum.technologies.some(item => item.id === key) && skillCompetencyStates.includes(value)) : {},
+    projectEvidence: schemaVersion >= 4 ? (() => {
+      const evidence=source.projectEvidence===undefined?{}:source.projectEvidence;
+      if(!isRecord(evidence)||Object.keys(evidence).some(id=>!curriculum.projects.some(project=>project.id===id)))throw new Error('The project evidence section is invalid.');
+      return Object.fromEntries(Object.entries(evidence).map(([id,record])=>[id,normalizeProjectEvidence(record)]));
+    })() : {},
     roleWeights,
     theme: source.theme === undefined ? 'light' : source.theme,
     open: source.open === undefined ? 0 : source.open

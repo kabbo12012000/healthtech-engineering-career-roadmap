@@ -29,6 +29,7 @@ jobs:
           node --check app.js
           node --check data.js
           node --check audit-data.js
+          node --check intelligence-data.js
           node --check design.js
           node --test
 
@@ -47,7 +48,7 @@ jobs:
       - name: Assemble static site
         run: |
           mkdir _site
-          cp index.html styles.css app.js design.js data.js audit-data.js _site/
+          cp index.html styles.css app.js design.js data.js audit-data.js intelligence-data.js _site/
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

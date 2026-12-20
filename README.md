@@ -20,13 +20,15 @@ A static, browser-based dashboard for a 10-week healthcare technology and IT car
 - A separate local German learning milestone tracker that does not count as a technical skill.
 - Five technology learning statuses, including “Needs Revision,” with a focused revision queue.
 - Private notes for technologies, weekly objectives, exercises, and projects.
-- Explicit objective checkboxes, pending assessment reminders, and a recent bounded learning history.
+- Weekly reflections, bounded week-tagged activity, transparent completion criteria, pending assessment reminders, and a recovery sequence that never auto-completes work.
+- A searchable skill-prerequisite graph that distinguishes required blockers from recommended background.
+- Project evidence records with editable summaries, portfolio links, category checklists, and confirmed self-assessed verification/completion states.
 - Recovery guidance for unfinished objectives from earlier weeks; unfinished work is never auto-completed.
 - Keyboard-accessible search suggestions across weeks, technologies, projects and milestones, role skills, and resources, with direct navigation to matches.
 - A task-first dashboard with the current week, next recommended action, prerequisite gate status, and next incomplete project milestone.
 - Technology filtering and sorting, visible weekly workflow stages, and project dependency status.
 - Responsive layout, light/dark appearance, task deferral, and skip/revisit controls.
-- Version 3 JSON progress export, validated import with confirmation, and migration from version 1 and 2 backups.
+- Version 4 JSON progress export, validated import with replacement confirmation, and migration from version 1, 2, and 3 backups.
 - Static GitHub Pages deployment through GitHub Actions. No app dependencies, server, account, analytics, or paid service are required.
 
 ## Technology
@@ -54,8 +56,9 @@ There is no package manager manifest, dependency installation, transpilation, or
 ├── design.js                # Workspace views, dashboard metrics, and navigation
 ├── data.js                  # Weekly curriculum, projects, roles, and resources
 ├── audit-data.js            # Project detail, assessments, proficiency, and rubrics
+├── intelligence-data.js     # Static skill prerequisites and project evidence criteria
 └── tests/
-    └── roadmap.test.js      # Curriculum, progress, backup, and navigation checks
+    └── roadmap.test.js      # Curriculum, progress, evidence, backup, and navigation checks
 ```
 
 All required curriculum is stored in the repository. Resource and reference URLs are external links; they need internet access and may change. The dashboard does not fetch curriculum from a remote service.
@@ -84,7 +87,7 @@ node --check design.js
 node --test
 ```
 
-The deployment workflow runs these checks before uploading the Pages artifact. This validates curriculum references, completion gates, progress persistence and backups, and navigation targets; it is not a full cross-browser or end-to-end UI suite.
+The deployment workflow runs these checks before uploading the Pages artifact. The Node test suite validates curriculum references, completion gates, progress persistence and recovery, backup migration, skill dependencies, project evidence, and navigation targets. It is not a full cross-browser or end-to-end UI suite.
 
 ## Deploy to GitHub Pages
 
@@ -103,13 +106,14 @@ GitHub Pages is static hosting; it does not provide a private database or synchr
 
 ## Progress persistence and backups
 
-- Checklists, objective completion, interview prompts, technology statuses, notes, self-assessment scores, portfolio ratings and evidence notes, learning history, role weights, German milestones, skipped/deferred tasks, theme, and the expanded week are saved in this browser's `localStorage`.
+- Checklists, objective completion, interview prompts, technology statuses, notes, self-assessment scores, portfolio ratings, project evidence and links, weekly reflections, week-tagged activity, skill competency, role weights, German milestones, skipped/deferred tasks, theme, and the expanded week are saved in this browser's `localStorage`.
 - A week is complete only after at least one project deliverable is checked and its self-assessment meets the curriculum's passing threshold. Opening a week or checking objectives alone does not pass its completion gate.
+- Skill dependencies are static curriculum data. Required prerequisites block a “ready to learn” indicator until completed; recommended edges are advisory. Project evidence links are only recorded locally: the app does not fetch or independently validate linked resources. Unchecking required evidence from a Completed project asks for confirmation and downgrades it to Verified.
 - Nothing is sent to GitHub or another server. Clearing browser data or changing browsers/devices can remove or hide that local progress.
 - Role evidence indicators use editable weights for required skills, advantageous skills, and completed project evidence. The default is 70/20/10; the three values must total 100. These indicators are not hiring probabilities.
-- Exported JSON uses `schemaVersion: 3` and includes notes, up to 50 recent activity events, role weights, and language milestones. Version 1 and 2 backups remain importable; newly introduced fields start at their defaults.
-- Use the export/import controls in Settings to save or select a JSON backup. The app validates the format, supported fields, notes, history, language milestones, role weights, and progress values before showing a replacement confirmation. Invalid, unsupported, or unreadable files leave existing progress unchanged.
-- Malformed local progress entries are skipped with a warning. If the stored JSON itself cannot be read, it is left untouched and saving stays blocked until a valid backup is imported or local progress is explicitly reset. Browser storage write failures are reported instead of being presented as successful saves.
+- Exported JSON uses `schemaVersion: 4` and includes weekly reflections, up to 300 recent week-tagged activity records, competency self-assessments, and project evidence in addition to earlier progress fields. Version 1, 2, and 3 backups remain importable; fields introduced later start at their defaults.
+- Use the export/import controls in the header to save or select a JSON backup. The app validates the schema, curriculum references, statuses, notes, history, reflections, evidence URLs and criteria before showing a replacement confirmation. Invalid, unsupported, or unreadable files leave existing progress unchanged.
+- Malformed local progress entries are skipped with a warning while other valid entries are preserved. Older activity without a curriculum-week tag is not assigned to a week retrospectively. If the stored JSON itself cannot be read, it is left untouched and saving stays blocked until a valid backup is imported or local progress is explicitly reset. Browser storage write failures are reported instead of being presented as successful saves.
 - Keep exported files somewhere private if they contain personal notes. Do not commit them to the repository.
 
 ## Known limitations
@@ -118,7 +122,7 @@ GitHub Pages is static hosting; it does not provide a private database or synchr
 - GitHub Pages cannot host a private backend or database for this app.
 - External resources and vacancy examples may become unavailable or outdated. Verify requirements with the linked source; role scores are self-assessments, not hiring predictions.
 - This is an educational roadmap. Use synthetic data for healthcare projects; the AI project is a research/educational prototype, not a clinical system.
-- The site has no bundler or separate production build. Automated checks cover core data and progress behavior; browser layout and cross-browser behavior still need manual verification.
+- The site has no bundler or separate production build. Automated checks cover curriculum, storage, backup, dependency, and evidence logic; they do not replace manual layout, accessibility, or cross-browser testing.
 
 ## Future development
 
