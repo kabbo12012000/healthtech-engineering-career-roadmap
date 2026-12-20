@@ -1,8 +1,79 @@
-const K='healthtech-roadmap-v1',S=(()=>{try{return JSON.parse(localStorage.getItem(K))||{checks:{},tech:{},interview:{}}}catch{return{checks:{},tech:{},interview:{}}}})(),$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-S.checks??={};S.tech??={};S.interview??={};S.deferred??={};S.skipped??={};S.scores??={};S.rubric??={};S.taskLabels??={};S.taskWeeks??={};
+const K='healthtech-roadmap-v1';
+let storageReadFailed=false,storageDataWasSanitized=false;
+const S=(()=>{
+  try{
+    const stored=localStorage.getItem(K);
+    if(stored===null)return{checks:{},tech:{},interview:{}};
+    const parsed=JSON.parse(stored);
+    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){storageReadFailed=true;return{checks:{},tech:{},interview:{}}}
+    return parsed;
+  }catch(error){storageReadFailed=true;return{checks:{},tech:{},interview:{}}}
+})(),$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const LANGUAGE_TRACK_IDS=['german-a1-foundation','german-a1-daily','german-a2-workplace','german-b1-professional'];
+const LEARNING_STATUSES=['Not Started','Learning','Practiced','Needs Revision','Completed'];
+const stateMapRules={
+  checks:value=>typeof value==='boolean',
+  tech:value=>LEARNING_STATUSES.includes(value),
+  interview:value=>typeof value==='boolean',
+  deferred:value=>Number.isInteger(value)&&value>=1&&value<=10,
+  skipped:value=>typeof value==='string'&&value.length<=500&&!value.includes('<'),
+  scores:value=>Number.isInteger(value)&&value>=0&&value<=5,
+  rubric:value=>typeof value==='string'?value.length<=2000:Number.isInteger(value)&&value>=0&&value<=5,
+  taskLabels:value=>typeof value==='string'&&value.length<=300&&!value.includes('<'),
+  taskWeeks:value=>Number.isInteger(value)&&value>=1&&value<=10
+};
+for(const [name,isValid] of Object.entries(stateMapRules)){
+  if(S[name]===undefined){S[name]={};continue}
+  if(!S[name]||typeof S[name]!=='object'||Array.isArray(S[name])){S[name]={};storageDataWasSanitized=true;continue}
+  for(const [key,value] of Object.entries(S[name])){
+    if(!/^[A-Za-z0-9_-]{1,64}$/.test(key)||['__proto__','constructor','prototype'].includes(key)||!isValid(value)){
+      delete S[name][key];storageDataWasSanitized=true;
+    }
+  }
+}
+if(S.notes===undefined)S.notes={};
+else if(!S.notes||typeof S.notes!=='object'||Array.isArray(S.notes)){S.notes={};storageDataWasSanitized=true}
+for(const [key,note] of Object.entries(S.notes)){
+  const technology=key.startsWith('tech:')&&curriculum.technologies.some(item=>`tech:${item.id}`===key);
+  const project=key.startsWith('project:')&&curriculum.projects.some(item=>`project:${item.id}`===key);
+  const match=key.match(/^week:(\d+):(objective|exercise):(\d+)$/);
+  const week=match&&curriculum.weeks.find(item=>item.n===Number(match[1]));
+  const validWeekNote=week&&Number(match[3])<(match[2]==='objective'?week.objectives.length:week.exercises.length);
+  if((!technology&&!project&&!validWeekNote)||typeof note!=='string'||note.length>2000){delete S.notes[key];storageDataWasSanitized=true}
+}
+if(S.language===undefined)S.language={};
+else if(!S.language||typeof S.language!=='object'||Array.isArray(S.language)){S.language={};storageDataWasSanitized=true}
+for(const id of Object.keys(S.language))if(!LANGUAGE_TRACK_IDS.includes(id)||typeof S.language[id]!=='boolean'){delete S.language[id];storageDataWasSanitized=true}
+const defaultRoleWeights={required:70,advantageous:20,projects:10};
+if(S.roleWeights===undefined)S.roleWeights={...defaultRoleWeights};
+else if(!S.roleWeights||typeof S.roleWeights!=='object'||Array.isArray(S.roleWeights)||Object.keys(S.roleWeights).length!==3||
+  !['required','advantageous','projects'].every(key=>Number.isInteger(S.roleWeights[key])&&S.roleWeights[key]>=0&&S.roleWeights[key]<=100)||
+  S.roleWeights.required+S.roleWeights.advantageous+S.roleWeights.projects!==100){S.roleWeights={...defaultRoleWeights};storageDataWasSanitized=true}
+const historyWasProvided=S.history!==undefined,historyWasArray=Array.isArray(S.history);
+const previousHistoryLength=Array.isArray(S.history)?S.history.length:0;
+S.history=Array.isArray(S.history)?S.history.filter(event=>event&&typeof event==='object'&&typeof event.at==='string'&&Number.isFinite(Date.parse(event.at))&&['milestone','project','status','assessment'].includes(event.type)&&typeof event.label==='string'&&event.label.length<=200&&typeof event.detail==='string'&&event.detail.length<=300).slice(-50):[];
+if(historyWasProvided&&(!historyWasArray||S.history.length!==previousHistoryLength))storageDataWasSanitized=true;
+if(!['light','dark'].includes(S.theme)){if(S.theme!==undefined)storageDataWasSanitized=true;S.theme='light'}
+if(!Number.isInteger(S.open)||S.open<0||S.open>10){if(S.open!==undefined)storageDataWasSanitized=true;S.open=0}
 const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tag=x=>`<span class="tag ${x.toLowerCase()}">${x}</span>`,cb=(g,id,t)=>{S.taskLabels[id]=t;let m=id.match(/^w(\d+)/);S.taskWeeks[id]=m?+m[1]:Math.min(10,curriculum.weeks.find(w=>!S.checks['week-done-'+w.n])?.n||10);return `<div class="checkline ${S.skipped[id]?'is-skipped':''}"><label class="check-control"><input type="checkbox" data-g="${g}" data-id="${id}" ${S[g]?.[id]?'checked':''}><span>${t}${S.skipped[id]?` <em class="skip-reason">Skipped: ${esc(S.skipped[id])}</em>`:''}</span></label><span class="task-actions"><button type="button" data-defer="${id}" title="Move to next week">↻</button><button type="button" data-skip="${id}" title="Skip with reason">Skip</button></span></div>`};
-function save(){localStorage.setItem(K,JSON.stringify(S));progress()}function view(n){$$('.view').forEach(x=>x.classList.toggle('active',x.id==='view-'+n));$$('[data-view]').forEach(x=>x.classList.toggle('active',x.dataset.view===n));$('#crumbCurrent').textContent=({overview:'Overview',weeks:'Weekly roadmap',projects:'Projects',skills:'Technology tracker',readiness:'Job readiness',portfolio:'Portfolio review',resources:'Resources'})[n];location.hash=n;$('#sidebar').classList.remove('show')}
+function save(){
+  if(storageReadFailed){toast('Saved progress could not be read. Import a backup or reset local progress before saving.');return false}
+  try{localStorage.setItem(K,JSON.stringify(S))}
+  catch(error){console.error('Unable to save roadmap progress to localStorage.',error);toast('Progress could not be saved in this browser. Export a backup before leaving.');return false}
+  progress();return true
+}
+function view(n){$$('.view').forEach(x=>x.classList.toggle('active',x.id==='view-'+n));$$('[data-view]').forEach(x=>x.classList.toggle('active',x.dataset.view===n));$('#crumbCurrent').textContent=({overview:'Overview',weeks:'Weekly roadmap',projects:'Projects',skills:'Technology tracker',readiness:'Job readiness',portfolio:'Portfolio review',resources:'Resources'})[n];location.hash=n;$('#sidebar').classList.remove('show')}
+window.recordLearningActivity=(type,label,detail)=>{S.history.push({at:new Date().toISOString(),type,label:String(label).slice(0,200),detail:String(detail).slice(0,300)});S.history=S.history.slice(-50)};
+function updateTechnologyStatus(id,status){
+  if(!curriculum.technologies.some(item=>item.id===id))throw new Error('Unknown technology.');
+  if(!LEARNING_STATUSES.includes(status))throw new Error('Unsupported learning status.');
+  const previous=S.tech[id]||'Not Started';
+  S.tech[id]=status;
+  if(previous!==status)window.recordLearningActivity('status',curriculum.technologies.find(item=>item.id===id).name,`${previous} → ${status}`);
+  return previous;
+}
+function createProgressBackup(){return{format:'healthtech-roadmap-progress',schemaVersion:3,version:4,exportedAt:new Date().toISOString(),progress:S}}
 /* Detailed audit renderers extend the original lightweight screens while preserving navigation and storage. */
 function refreshGates(){for(const w of curriculum.weeks){let deliver=w.deliverables.some((_,i)=>S.checks[`w${w.n}-d${i}`]),pass=deliver&&Number(S.scores[w.n]||0)>=w.assessment.passScore;S.checks[`week-done-${w.n}`]=pass}}
 function overview(){refreshGates();let ws=curriculum.weeks,d=ws.filter(w=>S.checks['week-done-'+w.n]).length,h=ws.reduce((a,b)=>a+b.hours,0),active=Math.min(10,d+1),over=Object.entries(S.deferred).filter(([id,due])=>due<=active&&!S.checks[id]);$('#view-overview').innerHTML=`<div class="heading-row"><div><div class="eyebrow">10-WEEK TECHNICAL ROADMAP · VIENNA</div><h1>Build your HealthTech engineering profile</h1><p class="sub">A flexible, evidence-led plan for research and technology roles. No employment outcome is guaranteed.</p></div><div class="date-chip">${h} ESTIMATED HOURS</div></div><div class="stats"><div class="stat"><div class="stat-head">Overall completion <span class="stat-icon">◴</span></div><strong id="pct">0%</strong><small>tasks, assessments, skills and portfolio review</small></div><div class="stat"><div class="stat-head">Project plans <span class="stat-icon">⌘</span></div><strong>08</strong><small>sequenced engineering deliverables</small></div><div class="stat"><div class="stat-head">Weekly estimate <span class="stat-icon">◷</span></div><strong>32<small> hrs</small></strong><small>roughly 5–6 hours × 6 days</small></div><div class="stat"><div class="stat-head">Suggested next week <span class="stat-icon">▤</span></div><strong>${active}<small> / 10</small></strong><small>you can defer or revisit any task</small></div></div><div class="grid-main"><div class="panel"><div class="panel-head"><div><h2>Roadmap at a glance</h2><p>Each week needs a deliverable and assessment score ≥ 3/5 to count complete.</p></div><button class="text-btn" data-goto="weeks">Open roadmap →</button></div><div class="week-list">${ws.map(w=>`<div class="week-item ${S.checks['week-done-'+w.n]?'complete':''}"><span class="week-no">${S.checks['week-done-'+w.n]?'✓':String(w.n).padStart(2,'0')}</span><div><b>${w.title}</b><small>${w.focus}</small></div><span class="week-meta">${w.hours}h</span></div>`).join('')}</div></div><div class="panel"><div class="panel-head"><div><h2>Career targets</h2><p>General role mapping; verify each live vacancy</p></div><button class="text-btn" data-goto="readiness">Role map →</button></div><div class="role-list">${curriculum.roles.map(r=>`<div class="role-line"><b>${r.name}</b><small>${r.mandatory.slice(0,4).join(' · ')}</small></div>`).join('')}</div></div></div><div class="focus-card"><div><div class="eyebrow">SUGGESTED NEXT</div><h3>Week ${active} — ${ws[active-1].title}</h3><p>${ws[active-1].focus}</p></div><button class="primary-btn" data-goto="weeks">Open this week →</button></div><div class="section-title"><h2>Recovery queue</h2><span class="sub">Deferred work stays available in its original place.</span></div><div class="panel recovery">${over.length?over.map(([id,due])=>`<div class="recovery-row"><span><b>${S.taskLabels[id]||id}</b><small>Moved to week ${due} · overdue</small></span><button class="text-btn" data-revisit="${id}">Revisit task →</button></div>`).join(''):'<p class="sub">No overdue deferred tasks.</p>'}${Object.entries(S.skipped).length?`<details><summary>Skipped topics (${Object.keys(S.skipped).length})</summary>${Object.entries(S.skipped).map(([id,reason])=>`<div class="recovery-row"><span>${S.taskLabels[id]||id}<small>Reason: ${reason}</small></span><button class="text-btn" data-unskip="${id}">Revisit</button></div>`).join('')}</details>`:''}</div><div class="section-title"><h2>Career focus</h2><span class="sub">English-friendly research/technology roles may be a sensible first search focus with A1 German. Language needs vary by team.</span></div><p class="sub">${curriculum.marketContext}</p>`}
@@ -14,7 +85,8 @@ function portfolio(){ $('#view-portfolio').innerHTML=`<div class="heading-row"><
 function progress(){let a=[...document.querySelectorAll('.view input[type=checkbox]')],n=a.filter(x=>x.checked).length+curriculum.technologies.filter(x=>S.tech[x.id]==='Completed').length+Object.values(S.rubric).filter(x=>typeof x==='number'&&x>0).length+Object.values(S.scores).filter(x=>Number(x)>=3).length,p=Math.round(n/(a.length+curriculum.technologies.length+35+10)*100),d=curriculum.weeks.filter(w=>S.checks['week-done-'+w.n]).length;$('#sidePercent').textContent=p+'%';$('#sideBar').style.width=p+'%';$('#sideDone').textContent=`${d} of 10 weeks pass assessment`;if($('#pct'))$('#pct').textContent=p+'%'}
 function resources(){ $('#view-resources').innerHTML=`<div class="heading-row"><div><div class="eyebrow">REFERENCE LIBRARY</div><h1>Resources</h1><p class="sub">Free official documentation links. Time estimates appear with each weekly plan.</p></div></div><div class="resources-grid">${curriculum.resources.map(x=>`<a class="resource-card panel" href="${x[2]}" target="_blank" rel="noopener"><span><b>${x[0]}</b><small>${x[1]} · official/free resource</small></span><span>↗</span></a>`).join('')}</div><div class="section-title"><h2>Week-specific resources</h2></div><div class="resources-grid">${curriculum.weeks.flatMap(w=>w.resources.map(x=>`<a class="resource-card panel" href="${x[1]}" target="_blank" rel="noopener"><span><b>W${w.n} · ${x[0]}</b><small>${w.title}</small></span><span>↗</span></a>`)).join('')}</div>`}
 function all(){overview();weeks();projects();skills();readiness();portfolio();resources();progress()}function toast(s){let x=$('#toast');x.textContent=s;x.classList.add('show');setTimeout(()=>x.classList.remove('show'),2300)}
-all();document.body.classList.toggle('dark',S.theme==='dark');view(['overview','weeks','projects','skills','readiness','portfolio','resources'].includes(location.hash.slice(1))?location.hash.slice(1):'overview');
+if(storageReadFailed)toast('Saved progress could not be read. Import a backup or reset local progress before saving.');
+else if(storageDataWasSanitized)toast('Some invalid saved progress entries were ignored. Review your progress and export a fresh backup.');
 document.addEventListener('click', e => {
   const target = e.target;
   if (!(target instanceof Element)) return;
@@ -41,7 +113,8 @@ document.addEventListener('click', e => {
     if (element) {
       const card = element.closest('.week-card');
       if (card) card.classList.add('open');
-      view(id.startsWith('w') ? 'weeks' : 'projects');
+      const owner = element.closest('.view')?.id.replace('view-', '');
+      view(owner || (id.startsWith('prep') ? 'readiness' : id.startsWith('w') ? 'weeks' : 'projects'));
       $(selector)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     return;
@@ -54,7 +127,8 @@ document.addEventListener('click', e => {
     document.body.classList.toggle('dark'); S.theme = document.body.classList.contains('dark') ? 'dark' : 'light'; save(); return;
   }
   if (target.closest('#exportBtn')) {
-    const backup = { format: 'healthtech-roadmap-progress', schemaVersion: 1, version: 2, exportedAt: new Date().toISOString(), progress: S };
+    if(storageReadFailed){toast('Cannot export because saved progress could not be read. Import a backup or reset local progress first.');return}
+    const backup = createProgressBackup();
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob), anchor = document.createElement('a');
     anchor.href = url; anchor.download = 'healthtech-roadmap-progress.json'; anchor.click();
@@ -62,12 +136,45 @@ document.addEventListener('click', e => {
   }
   if (target.closest('#importBtn')) { $('#importFile').click(); return; }
   if (target.closest('#resetBtn')) {
-    if (confirm('Reset saved progress on this device?')) { localStorage.removeItem(K); location.reload(); }
+    if (confirm('This will erase the progress saved in this browser. You cannot restore it without an exported backup. Continue?')) {
+      try { localStorage.removeItem(K); location.reload(); }
+      catch(error) { console.error('Unable to clear roadmap progress from localStorage.', error); toast('Progress could not be cleared in this browser.'); }
+    }
     return;
   }
   if (target.closest('#menuToggle')) $('#sidebar').classList.toggle('show');
 });
-document.addEventListener('change',e=>{let x=e.target;if(x.matches('[data-g]')){S[x.dataset.g]??={};S[x.dataset.g][x.dataset.id]=x.checked;if(x.checked){delete S.deferred[x.dataset.id];delete S.skipped[x.dataset.id]}refreshGates();save();let active=$('.view.active')?.id;if(active==='view-weeks')weeks();else if(active==='view-projects')projects();overview()}if(x.matches('[data-score]')){S.scores[x.dataset.score]=Number(x.value);refreshGates();save();weeks();overview()}if(x.matches('[data-rubric]')){S.rubric[x.dataset.rubric]=Number(x.value);save();portfolio()}if(x.matches('[data-tech]')){S.tech[x.dataset.tech]=x.value;save();x.closest('tr').dataset.status=x.value;readiness();filter()}if(['skillCat','skillPriority','skillStatus'].includes(x.id))filter()});
+const weeklyGateSnapshot=()=>Object.fromEntries(curriculum.weeks.map(week=>[week.n,Boolean(S.checks[`week-done-${week.n}`])]));
+const recordNewlyPassedWeeks=before=>{for(const week of curriculum.weeks){if(!before[week.n]&&S.checks[`week-done-${week.n}`])window.recordLearningActivity?.('milestone',`Week ${week.n} complete`,`Completion gate passed with score ${S.scores[week.n]}/5.`)}};
+document.addEventListener('change',e=>{
+  const x=e.target;
+  if(x.matches('[data-g]')){
+    const before=weeklyGateSnapshot(),group=x.dataset.g,id=x.dataset.id,wasChecked=Boolean(S[group]?.[id]);
+    S[group]??={};S[group][id]=x.checked;
+    if(x.checked){delete S.deferred[id];delete S.skipped[id];if(!wasChecked&&group==='checks'){const project=id.match(/^(P\d+)-/),weekMilestone=id.match(/^w\d+-(d\d+|challenge)$/);if(project||weekMilestone)window.recordLearningActivity?.(project?'project':'milestone',S.taskLabels[id]||id,project?`${project[1]} project checklist advanced.`:`Week ${id.match(/^w(\d+)/)?.[1]||''} deliverable advanced.`)}}
+    refreshGates();recordNewlyPassedWeeks(before);save();
+    const active=$('.view.active')?.id;
+    if(active==='view-weeks')weeks();else if(active==='view-projects')projects();else if(active==='view-readiness')readiness();
+    overview();
+  }
+  if(x.matches('[data-score]')){
+    const week=curriculum.weeks.find(item=>item.n===Number(x.dataset.score)),before=weeklyGateSnapshot(),previous=Number(S.scores[x.dataset.score]||0),score=Number(x.value);
+    S.scores[x.dataset.score]=score;refreshGates();
+    if(week&&previous!==score&&score>0)window.recordLearningActivity?.('assessment',`Week ${week.n}`,`Self-assessment recorded: ${score}/5${score>=week.assessment.passScore?' (passing score)':''}.`);
+    recordNewlyPassedWeeks(before);save();weeks();overview();
+  }
+  if(x.matches('[data-rubric]')){S.rubric[x.dataset.rubric]=Number(x.value);save();portfolio()}
+  if(x.matches('[data-tech]')){
+    const status=x.value;
+    updateTechnologyStatus(x.dataset.tech,status);
+    save();x.closest('tr').dataset.status=status;
+    const statusText=x.closest('td').querySelector('.skill-status');
+    if(statusText){statusText.textContent=status;statusText.className=`skill-meta skill-status status-${status.toLowerCase().replace(' ','-')}`}
+    readiness();filter();overview();
+  }
+  if(['skillCat','skillPriority','skillStatus','skillSort'].includes(x.id))filter();
+  if(x.matches('[data-language]')){S.language[x.dataset.language]=x.checked;save();readiness()}
+});
 document.addEventListener('input',e=>{if(e.target.matches('[data-evidence]')){S.rubric['note-'+e.target.dataset.evidence]=e.target.value;save()}});
 function filter(){let c=$('#skillCat')?.value||'',p=$('#skillPriority')?.value||'',s=$('#skillStatus')?.value||'';$$('#view-skills tbody tr').forEach(x=>x.hidden=!!(c&&x.dataset.cat!==c||p&&x.dataset.priority!==p||s&&x.dataset.status!==s))}
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -76,26 +183,73 @@ function validateProgressMap(value, name, isValid, required = false) {
   if (!isRecord(value)) throw new Error(`The ${name} section is missing or invalid.`);
   const clean = {};
   for (const [key, item] of Object.entries(value)) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key) || !isValid(item)) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key) || !isValid(item, key)) {
       throw new Error(`The ${name} section contains invalid data.`);
     }
     clean[key] = item;
   }
   return clean;
 }
+function validateProgressNotes(value) {
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new Error('The notes section is missing or invalid.');
+  const clean = {};
+  for (const [key, note] of Object.entries(value)) {
+    const technology = key.startsWith('tech:') && curriculum.technologies.some(item => `tech:${item.id}` === key);
+    const project = key.startsWith('project:') && curriculum.projects.some(item => `project:${item.id}` === key);
+    const match = key.match(/^week:(\d+):(objective|exercise):(\d+)$/);
+    const week = match && curriculum.weeks.find(item => item.n === Number(match[1]));
+    const validWeekNote = week && Number(match[3]) < (match[2] === 'objective' ? week.objectives.length : week.exercises.length);
+    if ((!technology && !project && !validWeekNote) || typeof note !== 'string' || note.length > 2000) {
+      throw new Error('The notes section contains invalid data.');
+    }
+    clean[key] = note;
+  }
+  return clean;
+}
+function validateProgressHistory(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 50) throw new Error('The learning history section is invalid.');
+  return value.map(event => {
+    if (!isRecord(event) || Object.keys(event).some(key => !['at', 'type', 'label', 'detail'].includes(key)) ||
+        typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at)) || !['milestone', 'project', 'status', 'assessment'].includes(event.type) ||
+        typeof event.label !== 'string' || event.label.length > 200 ||
+        typeof event.detail !== 'string' || event.detail.length > 300) {
+      throw new Error('The learning history section contains invalid data.');
+    }
+    return { at: event.at, type: event.type, label: event.label, detail: event.detail };
+  });
+}
 function validateProgressBackup(payload) {
   if (!isRecord(payload)) throw new Error('The selected file is not a progress backup.');
   if (payload.format !== undefined && payload.format !== 'healthtech-roadmap-progress') throw new Error('This file is for a different application.');
-  if (payload.schemaVersion !== undefined && payload.schemaVersion !== 1) throw new Error('This progress backup version is not supported.');
+  if (payload.schemaVersion !== undefined && ![1, 2, 3].includes(payload.schemaVersion)) throw new Error('This progress backup version is not supported.');
   if (payload.schemaVersion === undefined && payload.version !== undefined && payload.version !== 2) throw new Error('This progress backup version is not supported.');
+  const schemaVersion = payload.schemaVersion || 1;
   const source = payload.progress === undefined ? payload : payload.progress;
   if (!isRecord(source)) throw new Error('The progress section is missing or invalid.');
   const allowed = new Set(['checks', 'tech', 'interview', 'deferred', 'skipped', 'scores', 'rubric', 'taskLabels', 'taskWeeks', 'theme', 'open']);
+  if (schemaVersion >= 2) { allowed.add('notes'); allowed.add('history'); }
+  if (schemaVersion >= 3) { allowed.add('language'); allowed.add('roleWeights'); }
   if (Object.keys(source).some(key => !allowed.has(key))) throw new Error('The progress backup contains unsupported fields.');
   const isWeek = value => Number.isInteger(value) && value >= 1 && value <= 10;
+  const technologyStatuses = schemaVersion >= 2
+    ? ['Not Started', 'Learning', 'Practiced', 'Needs Revision', 'Completed']
+    : ['Not Started', 'Learning', 'Practiced', 'Completed'];
+  const defaultWeights = { required: 70, advantageous: 20, projects: 10 };
+  let roleWeights = defaultWeights;
+  if (schemaVersion >= 3 && source.roleWeights !== undefined) {
+    const weights = source.roleWeights;
+    if (!isRecord(weights) || Object.keys(weights).length !== 3 ||
+        !['required', 'advantageous', 'projects'].every(key => Number.isInteger(weights[key]) && weights[key] >= 0 && weights[key] <= 100) ||
+        weights.required + weights.advantageous + weights.projects !== 100) {
+      throw new Error('Readiness weights must be whole-number percentages that add up to 100.');
+    }
+    roleWeights = { required: weights.required, advantageous: weights.advantageous, projects: weights.projects };
+  }
   const progress = {
     checks: validateProgressMap(source.checks, 'checklist', value => typeof value === 'boolean', true),
-    tech: validateProgressMap(source.tech, 'technology', value => ['Not Started', 'Learning', 'Practiced', 'Completed'].includes(value)),
+    tech: validateProgressMap(source.tech, 'technology', value => technologyStatuses.includes(value)),
     interview: validateProgressMap(source.interview, 'interview', value => typeof value === 'boolean'),
     deferred: validateProgressMap(source.deferred, 'deferred tasks', isWeek),
     skipped: validateProgressMap(source.skipped, 'skipped tasks', value => typeof value === 'string' && value.length <= 500 && !value.includes('<')),
@@ -103,6 +257,10 @@ function validateProgressBackup(payload) {
     rubric: validateProgressMap(source.rubric, 'portfolio review', value => typeof value === 'string' ? value.length <= 2000 : Number.isInteger(value) && value >= 0 && value <= 5),
     taskLabels: validateProgressMap(source.taskLabels, 'task labels', value => typeof value === 'string' && value.length <= 300 && !value.includes('<')),
     taskWeeks: validateProgressMap(source.taskWeeks, 'task weeks', isWeek),
+    notes: schemaVersion >= 2 ? validateProgressNotes(source.notes) : {},
+    history: schemaVersion >= 2 ? validateProgressHistory(source.history) : [],
+    language: schemaVersion >= 3 ? validateProgressMap(source.language, 'German milestones', (value, key) => LANGUAGE_TRACK_IDS.includes(key) && typeof value === 'boolean') : {},
+    roleWeights,
     theme: source.theme === undefined ? 'light' : source.theme,
     open: source.open === undefined ? 0 : source.open
   };
@@ -117,15 +275,17 @@ $('#importFile').addEventListener('change', async e => {
   try {
     if (file.size > 1024 * 1024) throw new Error('Backup files must be smaller than 1 MB.');
     const progress = validateProgressBackup(JSON.parse(await file.text()));
-    if (!confirm('Importing this backup will replace the progress saved in this browser. Continue?')) return;
+    if (!confirm('Importing this backup will replace all progress, notes, and learning history saved in this browser. Continue?')) return;
     for (const key of Object.keys(S)) delete S[key];
     Object.assign(S, progress);
-    all(); document.body.classList.toggle('dark', S.theme === 'dark'); save(); toast('Progress imported');
+    storageReadFailed=false;
+    all(); document.body.classList.toggle('dark', S.theme === 'dark'); window.settings?.();
+    toast(save()?'Progress imported':'Progress imported for this session, but could not be saved. Export a backup before leaving.');
   } catch (error) {
     toast(error instanceof Error ? `Import failed: ${error.message}` : 'Import failed. Choose a valid progress JSON file.');
   } finally {
     input.value = '';
   }
 });
-$('#globalSearch').addEventListener('input',e=>{let q=e.target.value.toLowerCase().trim();if(!q)return;let w=curriculum.weeks.find(x=>(x.title+' '+x.focus+' '+x.tech.join(' ')).toLowerCase().includes(q));if(w){view('weeks');let c=$('#week-'+w.n);c.classList.add('open');c.scrollIntoView({behavior:'smooth',block:'center'});return}let p=curriculum.projects.find(x=>(x.name+' '+x.tech.join(' ')).toLowerCase().includes(q));if(p){view('projects');$$('.project-card').find(x=>x.textContent.includes(p.name))?.scrollIntoView({behavior:'smooth',block:'center'});return}if(curriculum.technologies.some(x=>(x.name+' '+x.category).toLowerCase().includes(q))){view('skills');$('#skillCat').value='';$('#skillPriority').value='';$('#skillStatus').value='';filter();$$('#view-skills tbody tr').find(x=>x.textContent.toLowerCase().includes(q))?.scrollIntoView({behavior:'smooth',block:'center'});return}let r=curriculum.roles.find(x=>(x.name+' '+[...x.mandatory,...x.advantageous].join(' ')).toLowerCase().includes(q));if(r){view('readiness');$$('.readiness-card').find(x=>x.textContent.includes(r.name))?.scrollIntoView({behavior:'smooth',block:'center'});return}if(curriculum.resources.some(x=>x.join(' ').toLowerCase().includes(q))){view('resources');$$('.resource-card').find(x=>x.textContent.toLowerCase().includes(q))?.scrollIntoView({behavior:'smooth',block:'center'})}});
+$('#globalSearch').addEventListener('input',e=>window.updateRoadmapSearch?.(e.target.value));
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#globalSearch').focus()}if(e.key==='Escape')$('#sidebar').classList.remove('show')});

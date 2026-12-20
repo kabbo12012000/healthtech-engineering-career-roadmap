@@ -58,9 +58,14 @@ const depth={
 };
 for(const t of curriculum.technologies)t.depth=depth[t.name]||['Fundamental: define core terms and read a small example.','Working: use it in the linked weekly exercise.','Job-ready: demonstrate the linked project capability and explain a tradeoff.','Postpone: advanced internals unless a target vacancy needs them.'];
 curriculum.roles=[
-{name:'Student Python Developer',mandatory:['Professional Python','OOP & type hints','pytest','Git & GitHub','PostgreSQL & SQL'],advantageous:['FastAPI','Docker & Compose','GitHub Actions CI'],projects:['P1','P2','P3','P7']},
-{name:'AI/ML Developer',mandatory:['Professional Python','PyTorch inference','Model evaluation/versioning','Git & GitHub'],advantageous:['FastAPI','Docker & Compose','GPU / CUDA basics'],projects:['P1','P6','P7']},
-{name:'Research Assistant',mandatory:['Professional Python','Git & GitHub','Linux fundamentals'],advantageous:['pytest','PyTorch inference','Experiment management','SSH & SLURM'],projects:['P1','P6','P8']},
+{name:'Student Python Developer',target:true,mandatory:['Professional Python','OOP & type hints','pytest','Git & GitHub','PostgreSQL & SQL'],advantageous:['FastAPI','Docker & Compose','GitHub Actions CI'],projects:['P1','P2','P3','P7']},
+{name:'Junior Backend Developer',target:true,mandatory:['Professional Python','FastAPI','PostgreSQL & SQL','Git & GitHub','pytest'],advantageous:['Docker & Compose','GitHub Actions CI','Authentication'],projects:['P1','P2','P3','P7']},
+{name:'AI/ML Developer',target:true,mandatory:['Professional Python','PyTorch inference','Model evaluation/versioning','Git & GitHub'],advantageous:['FastAPI','Docker & Compose','GPU / CUDA basics'],projects:['P1','P6','P7']},
+{name:'Research Assistant',target:true,mandatory:['Professional Python','Git & GitHub','Linux fundamentals'],advantageous:['pytest','PyTorch inference','Experiment management','SSH & SLURM'],projects:['P1','P6','P8']},
+{name:'Research Software Assistant',target:true,mandatory:['Professional Python','Git & GitHub','pytest','Linux fundamentals'],advantageous:['Experiment management','SSH & SLURM','Docker & Compose','PostgreSQL & SQL'],projects:['P1','P7','P8']},
+{name:'Healthcare IT / eHealth',target:true,mandatory:['EHR / HIS workflows','HL7 FHIR R4','PostgreSQL & SQL','GDPR & access control'],advantageous:['FastAPI','DICOM & pydicom','PACS & RIS'],projects:['P2','P3','P4','P5']},
+{name:'Clinical Data and Interoperability',target:true,mandatory:['PostgreSQL & SQL','Database design','HL7 FHIR R4','GDPR & access control'],advantageous:['DICOM & pydicom','EHR / HIS workflows','Professional Python'],projects:['P2','P4','P5']},
+{name:'AI Infrastructure / HPC Support',target:true,mandatory:['Linux fundamentals','Bash scripting','SSH & SLURM','Git & GitHub'],advantageous:['GPU / CUDA basics','Docker & Compose','Experiment management','GitHub Actions CI'],projects:['P7','P8']},
 {name:'Research Software Engineer',mandatory:['Professional Python','pytest','Git & GitHub','PostgreSQL & SQL'],advantageous:['FastAPI','Docker & Compose','GitHub Actions CI','Experiment management'],projects:['P1','P3','P7','P8']},
 {name:'Healthcare IT Assistant',mandatory:['PostgreSQL & SQL','HL7 FHIR R4','GDPR & access control'],advantageous:['DICOM & pydicom','Linux fundamentals','FastAPI'],projects:['P2','P4','P5']},
 {name:'Junior eHealth Application Engineer',mandatory:['Professional Python','FastAPI','PostgreSQL & SQL','Git & GitHub'],advantageous:['HL7 FHIR R4','Docker & Compose','pytest'],projects:['P2','P3','P4','P7']},
