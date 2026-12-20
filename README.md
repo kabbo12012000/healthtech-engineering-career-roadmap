@@ -71,8 +71,8 @@ node --check audit-data.js
 ## Deploy to GitHub Pages
 
 1. Create a GitHub repository and push this project to its `main` branch.
-2. In the repository, open **Settings → Pages** and set **Build and deployment → Source** to **GitHub Actions**.
-3. The included `.github/workflows/deploy.yml` runs on pushes to `main` and can also be started manually from **Actions**.
+2. The included `.github/workflows/deploy.yml` enables GitHub Pages through its deployment token, runs on pushes to `main`, and can also be started manually from **Actions**.
+3. If repository or organization policy prevents automatic enablement, open **Settings → Pages** and set **Build and deployment → Source** to **GitHub Actions**.
 4. Wait for the deployment workflow to finish, then open the Pages URL shown in the workflow or Pages settings.
 
 The site uses relative asset URLs, so it works from a repository subpath without knowing the repository name in advance. A project site URL has this form:
