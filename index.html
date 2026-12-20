@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f5f6f8"><meta name="description" content="A practical 10-week healthcare technology and IT career roadmap for Vienna.">
+  <title>Career Roadmap — HealthTech Engineering</title><link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#overview"><span class="brand-icon">H<span>+</span></span><span><b>Career Roadmap</b><small>HEALTHTECH ENGINEERING</small></span></a>
+    <div class="nav-label">WORKSPACE</div>
+    <nav aria-label="Main navigation">
+      <a class="nav-link active" href="#overview" data-view="overview"><span>◫</span>Overview</a>
+      <a class="nav-link" href="#weeks" data-view="weeks"><span>▤</span>Weekly roadmap</a>
+      <a class="nav-link" href="#projects" data-view="projects"><span>⌘</span>Projects <em>8</em></a>
+      <a class="nav-link" href="#skills" data-view="skills"><span>◈</span>Technology tracker</a>
+      <a class="nav-link" href="#readiness" data-view="readiness"><span>↗</span>Job readiness</a>
+      <a class="nav-link" href="#portfolio" data-view="portfolio"><span>✓</span>Portfolio review</a>
+      <a class="nav-link" href="#resources" data-view="resources"><span>⊞</span>Resources</a>
+    </nav>
+    <div class="side-bottom"><div class="side-progress"><div class="side-progress-row"><span>Roadmap progress</span><b id="sidePercent">0%</b></div><div class="progress-track"><i id="sideBar"></i></div><small id="sideDone">0 of 10 weeks complete</small></div><button class="nav-link" id="themeToggle"><span id="themeIcon">◐</span>Appearance <kbd>↵</kbd></button><div class="local-note"><span class="status-dot"></span>Saved locally on this device</div></div>
+  </aside>
+  <main class="main">
+    <header class="topbar"><button class="mobile-menu" id="menuToggle" aria-label="Open menu">☰</button><div class="crumb">Personal workspace <span>/</span> <b id="crumbCurrent">Overview</b></div><div class="top-actions"><label class="search"><span>⌕</span><input id="globalSearch" type="search" placeholder="Search roadmap…" aria-label="Search roadmap"><kbd>⌘ K</kbd></label><button class="icon-btn" id="exportBtn" title="Export progress">⇩</button><button class="icon-btn" id="importBtn" title="Import progress">⇧</button><input type="file" id="importFile" accept="application/json" hidden></div></header>
+    <div class="content">
+      <section class="view active" id="view-overview"></section>
+      <section class="view" id="view-weeks"></section>
+      <section class="view" id="view-projects"></section>
+      <section class="view" id="view-skills"></section>
+      <section class="view" id="view-readiness"></section>
+      <section class="view" id="view-portfolio"></section>
+      <section class="view" id="view-resources"></section>
+      <footer>Built for your Vienna MSc preparation · Progress is stored in this browser <button id="resetBtn">Reset progress</button></footer>
+    </div>
+  </main>
+</div><div class="toast" id="toast" role="status"></div><script src="data.js"></script><script src="audit-data.js"></script><script src="app.js"></script>
+</body></html>
