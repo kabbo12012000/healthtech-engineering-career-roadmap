@@ -2,6 +2,8 @@
 
 A static, browser-based dashboard for a 10-week healthcare technology and IT career preparation plan. It brings the weekly learning plan, technology tracker, project implementation plans, role mappings, portfolio review, and resource library into one responsive workspace.
 
+**Live website:** [Open the HealthTech Engineering dashboard](https://kabbo12012000.github.io/healthtech-engineering-career-roadmap/)
+
 ## Objectives
 
 - Turn the existing curriculum into an actionable, evidence-led study plan.
